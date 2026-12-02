@@ -25,11 +25,14 @@ def main() -> None:
         cur = json.loads(f.read_text())
     except (OSError, ValueError):
         cur = {}
-    if cur.get("session_id") == sid and cur.get("kind") == "claude" and event.get("hook_event_name") != "SessionStart":
+    terminal = os.environ.get("HC_TERMINAL_ID") or None  # the hc terminal the hub connector types into
+    if cur.get("session_id") == sid and cur.get("kind") == "claude" and cur.get("terminal") == terminal \
+            and event.get("hook_event_name") != "SessionStart":
         return  # already recorded; skip a write on every prompt
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps({"kind": "claude", "session_id": sid, "agent": cur.get("agent"),
+                               "terminal": terminal,
                                "transcript": event.get("transcript_path"),
                                "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                                "saved_by": event.get("hook_event_name", "hook")}, indent=2) + "\n")

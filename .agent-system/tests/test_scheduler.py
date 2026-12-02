@@ -2230,6 +2230,11 @@ class TestStart(WorkspaceBase):
              "transcript_path": "/x/projects/elsewhere/c1.jsonl"})
         run({"session_id": "c2", "cwd": str(self.ws), "hook_event_name": "UserPromptSubmit"})  # e.g. after /resume
         self.assertEqual((KS.saved_session(self.ws)["session_id"], KS.saved_session(self.ws)["kind"]), ("c2", "claude"))
+        self.assertIsNone(KS.saved_session(self.ws)["terminal"])
+        subprocess.run([sys.executable, str(hook)], input=json.dumps(
+            {"session_id": "c2", "cwd": str(self.ws), "hook_event_name": "UserPromptSubmit"}), text=True,
+            capture_output=True, env={**os.environ, "HC_TERMINAL_ID": "t3x"})
+        self.assertEqual(KS.saved_session(self.ws)["terminal"], "t3x")  # same chat, new terminal: rewritten
         self.assertEqual(run("not json").returncode, 0)  # never blocks Claude
         KS.save_session(self.ws, "claude", "c1", "orch-repo")
         f = KS.session_file(self.ws)

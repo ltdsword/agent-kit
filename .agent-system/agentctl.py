@@ -454,7 +454,13 @@ def _herdr_record_for_workspace(name: str, workspace: Path, kind: str,
     record, state, backend = _herdr_record(name, runner, backends)
     if state != "absent":
         return record, state, _record_target(record, name), backend
+    terminal = _recorded_terminal(workspace)
+    if terminal:  # the hc terminal the orchestrator's own SessionStart hook recorded
+        record, terminal_state, backend = _herdr_record(terminal, runner, backends)
+        if terminal_state != "absent":
+            return record, terminal_state, _record_target(record, terminal), backend
     expected_cwd = str(workspace.resolve())
+    matches = []
     for backend in backends:
         try:
             agents = backend.agent_list()
@@ -480,8 +486,21 @@ def _herdr_record_for_workspace(name: str, workspace: Path, kind: str,
             agent_state = agent.get("agent_status")
             agent_state = agent_state if agent_state in S.HUB_STATES else "unknown"
             agent["agent_status"] = agent_state
-            return agent, agent_state, target, backend
+            matches.append((agent, agent_state, target, backend))
+    if len(matches) == 1:
+        return matches[0]
+    if matches:  # several chats in this folder and none recorded: never type into the wrong one
+        return None, "unknown", name, None
     return None, state, name, None
+
+
+def _recorded_terminal(workspace: Path) -> str | None:
+    """The hc terminal saved by scripts/record-session.py from inside the orchestrator chat."""
+    try:
+        terminal = json.loads((workspace / ".orchestrator" / "orchestrator.json").read_text()).get("terminal")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return terminal if isinstance(terminal, str) and terminal else None
 
 
 def _legacy_run(state: dict) -> dict:

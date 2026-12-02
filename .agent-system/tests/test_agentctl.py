@@ -396,6 +396,32 @@ class AgentCtlTests(Base):
         self.assertIn(["hc", "ls", "--json"], calls)
         self.assertIn(["hc", "read", "--lines", "40", "t2"], calls)
 
+    def _two_chat_backend(self):
+        ws = str(self.ws.resolve())
+
+        class Backend:
+            backend = "hc"
+            def agent_record(self, name):
+                return ({"name": None, "pane_id": name, "kind": "claude"}, "working") if name == "t3x" \
+                    else (None, "absent")
+            def agent_list(self):
+                return [{"kind": "claude", "cwd": ws, "pane_id": "t28", "agent_status": "idle"},
+                        {"kind": "claude", "cwd": ws, "pane_id": "t3x", "agent_status": "working"}]
+        return Backend()
+
+    def test_recorded_terminal_wins_over_other_chats_in_the_folder(self):
+        orch = self.ws / ".orchestrator"
+        orch.mkdir(exist_ok=True)
+        (orch / "orchestrator.json").write_text(json.dumps({"kind": "claude", "session_id": "s", "terminal": "t3x"}))
+        _, state, target, _ = AC._herdr_record_for_workspace("orch-x", self.ws, "claude",
+                                                             backends=[self._two_chat_backend()])
+        self.assertEqual((state, target), ("working", "t3x"))
+
+    def test_several_unrecorded_chats_in_the_folder_are_not_guessed(self):
+        _, state, _, backend = AC._herdr_record_for_workspace("orch-x", self.ws, "claude",
+                                                              backends=[self._two_chat_backend()])
+        self.assertEqual((state, backend), ("unknown", None))
+
     def test_hc_error_status_is_unknown_in_snapshot(self):
         self.cfg["herdr"]["backend"] = "hc"
         orch_name = AC.kitstart.agent_name(S.project_root_for(self.ws, self.cfg).name)
