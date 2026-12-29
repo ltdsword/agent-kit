@@ -1,0 +1,71 @@
+{
+ "title": "24h deadlines, no duplicated decisions, Agent Hub guide",
+ "goal": "Questions and decisions expire silently after at most 24 hours without approving anything; run decisions are never copied into the questions inbox; Agent Hub has a user guide.",
+ "tasks": [
+  {
+   "id": "T1",
+   "title": "Kit: deadlines and question/decision split",
+   "summary": "expires_at with --deadline, silent expiry sweep, refusal of duplicated run decisions in ask and the hook, orchestrator rules, optional protocol field, tests.",
+   "depends_on": [],
+   "packet": "gen-tasks/deadlines-kit-29-12-26.md",
+   "owned_paths": [
+    ".agent-system/scheduler.py",
+    ".agent-system/agentctl.py",
+    ".agent-system/scripts/hub-hooks.py",
+    ".agent-system/templates/ORCHESTRATOR.section.md",
+    ".agent-system/hub-protocol.schema.json",
+    ".agent-system/tests/test_scheduler.py",
+    ".agent-system/tests/test_agentctl.py",
+    ".agent-system/tests/test_hub_hooks.py",
+    "hub/protocol/**"
+   ],
+   "acceptance": [
+    "no decision stays open past 24h; late answers refused",
+    "expiry sends nothing and does not end a wait early",
+    "questions naming an open run decision are refused by ask and the hook",
+    "rules no longer ask a decision twice"
+   ]
+  },
+  {
+   "id": "T2",
+   "title": "Hub: time left and Expired",
+   "summary": "Server derives expiry from expires_at; web shows remaining time and Expired and blocks late answers; tests.",
+   "depends_on": [
+    "T1"
+   ],
+   "packet": "gen-tasks/deadlines-hub-29-12-26.md",
+   "owned_paths": [
+    "hub/server/src/**",
+    "hub/server/test/**",
+    "hub/web/src/**"
+   ],
+   "acceptance": [
+    "open items show time left",
+    "expired items read Expired, are not counted open and cannot be answered",
+    "items without expires_at unchanged"
+   ]
+  },
+  {
+   "id": "T3",
+   "title": "Docs: Agent Hub user guide",
+   "summary": "New docs/agent-hub.md, --deadline and ask in the command references, hub-api expiry row, stale 'not built' lines fixed.",
+   "depends_on": [
+    "T1",
+    "T2"
+   ],
+   "packet": "gen-tasks/deadlines-docs-29-12-26.md",
+   "owned_paths": [
+    "docs/agent-hub.md",
+    "docs/hub-api.md",
+    "README.md",
+    ".agent-system/README.md",
+    ".agent-system/GUIDE.md"
+   ],
+   "acceptance": [
+    "guide covers setup, questions vs decisions, deadlines, delivery and troubleshooting",
+    "no 'not built' lines left",
+    "documented flags exist"
+   ]
+  }
+ ]
+}
