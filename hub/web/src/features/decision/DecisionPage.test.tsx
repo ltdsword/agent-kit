@@ -70,7 +70,7 @@ describe('Decision screen', () => {
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('button', { name: /review answer|choose an option/i })).toBeNull();
     expect(screen.getByText('Expired')).toBeTruthy();
-    expect(screen.getByText(/Nothing was approved\./)).toBeTruthy();
+    expect(screen.getByText(/No answer by .*Nothing was approved\./)).toBeTruthy();
     expect(screen.getByText(/D3 expired while you were reading\. Nothing was approved\./)).toBeTruthy();
   });
 
