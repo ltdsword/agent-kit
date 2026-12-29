@@ -118,3 +118,94 @@ Everything else allowed above: just do it. Never work around a block.
 
 ---
 <!-- Do not edit above this line after dispatch. scheduler.py appends: Worker result, Review, Integration, Final gate. -->
+
+## Worker result - attempt 1 (29/12/26 11:41)
+
+- Status: **done** (worker worker-1, branch `agent/deadlines-t1`)
+- Commits: none, changes left uncommitted (orchestrator commits after review)
+- Files: `.agent-system/agentctl.py`, `.agent-system/hub-protocol.schema.json`, `.agent-system/scheduler.py`, `.agent-system/scripts/hub-hooks.py`, `.agent-system/templates/ORCHESTRATOR.section.md`, `.agent-system/tests/test_agentctl.py`, `.agent-system/tests/test_hub_hooks.py`, `.agent-system/tests/test_scheduler.py`, `hub/protocol/fixtures/Decision.expired.json`, `hub/protocol/schemas/protocol.schema.json`, `hub/protocol/src/types.gen.ts`
+- Scope: OK
+- Tests reported:
+  - `python3 -m pytest -q -p no:cacheprovider .agent-system/tests` -> exit 1
+  - `python3 -m pytest -q -p no:cacheprovider .agent-system/tests` -> exit 0
+  - `cd hub/protocol && source ~/.nvm/nvm.sh && nvm use 24 && npm run gen && npm test` -> exit 0
+  - `python3 -m pytest -q -p no:cacheprovider .agent-system/tests` -> exit 0
+  - `python3 -m pytest -q -p no:cacheprovider .agent-system/tests` -> exit 0
+  - `cd hub/protocol && source ~/.nvm/nvm.sh && nvm use 24 && npm run gen && npm test` -> exit 0
+  - `.agent-system/scripts/verify.sh --quick` -> exit 0
+- Risks: none
+- Not done: none
+- Full diff: `.orchestrator/runs/deadlines/reports/T1.diff`
+
+````text
+ .agent-system/agentctl.py                       |  10 +-
+ .agent-system/hub-protocol.schema.json          |   2 +
+ .agent-system/scheduler.py                      | 225 +++++++++++++++++++-----
+ .agent-system/scripts/hub-hooks.py              |  23 +++
+ .agent-system/templates/ORCHESTRATOR.section.md |  32 ++--
+ .agent-system/tests/test_agentctl.py            |   8 +-
+ .agent-system/tests/test_hub_hooks.py           |  35 ++++
+ .agent-system/tests/test_scheduler.py           | 126 +++++++++++++
+ hub/protocol/fixtures/Decision.expired.json     |  24 +++
+ hub/protocol/schemas/protocol.schema.json       |   2 +
+ hub/protocol/src/types.gen.ts                   |   4 +
+ 11 files changed, 429 insertions(+), 62 deletions(-)
+````
+
+(diff is 835 lines; read the full diff file)
+
+## Checks started (29/12/26 11:42)
+
+- Review: `deadlines-t1-rev`; model `claude-opus-5-5`; effort `high`; Code Mode `False`
+- Test: `deadlines-t1-test`; model `claude-opus-5-5`; effort `high`; Code Mode `True`
+
+## Checks: PASS (29/12/26 11:45)
+
+- review: **PASS** — T1 does all 14 task steps. Decisions get 24h default/maximum deadlines with --deadline on ask, decision ask, finish ask and agentctl ask. A quiet expiry sweep runs in decision_ask, decision_list and agentctl watch. Late answers are refused after the expiry is saved. decision_wait runs to its own timeout and returns EXPIRED. Decision files show Deadline/Cancelled lines. open_run_decision blocks duplicate questions in both inbox_ask and the AskUserQuestion hook, which creates nothing when any item matches. make_decisions emits expires_at, and the schema, generated types and fixture are updated (fixtures are picked up by glob). The orchestrator rules are rewritten so a decision is shown once. I re-ran the kit test suite: 340 passed, exit 0. All changes are in owned paths. There are three minor robustness/maintainability notes and no blocker or major issues.
+  - Report: `.orchestrator/runs/deadlines/reports/T1.check-review.md`
+- test: **PASS** — All four commands exited 0 in worktree worker-1. 1) .agent-system/tests pytest: 340 passed, 133 subtests passed (80.43s). 2) hub/protocol on node v24.22.1: npm run gen, then npm test (check-gen plus vitest) passed 78/78 tests in 1 file. 3) and 4) verify.sh --quick: PASS both times (1 check run, git diff --check). gen produced no new working-tree changes. No findings.
+  - Report: `.orchestrator/runs/deadlines/reports/T1.check-test.md`
+
+## Review round 1: PASS (29/12/26 11:45)
+
+- Verdict: **PASS** -> task is now PASSED (fix rounds used: 0/2)
+- Reviewed HEAD: d2b1513949c3, commits d2b1513949c3
+
+# T1 independent review (check 96f1fd0290aeb7b3)
+
+**Verdict: PASS**
+
+**Summary:** T1 adds 24h deadlines to decisions. The new pieces are `MAX_DEADLINE_HOURS`, `expires_at`/`is_expired`, `--deadline` on `ask`/`decision ask`/`finish ask`/`agentctl ask`, a quiet `_expire` and `expire_due_decisions` sweep, refusal of late answers, an expiry-aware `decision_wait`, and Deadline/Cancelled lines in decision files. It also adds `open_run_decision`, which blocks duplicate questions in both `inbox_ask` and the AskUserQuestion hook, emits `expires_at` in `make_decisions`, and updates the protocol schema, generated types and fixture. The orchestrator rules are rewritten too. All 14 steps are done and match the task file. No blocker or major issues. Three minor robustness/maintainability notes follow.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Done when: no decision open past 24h; expired never answered/used | met | `decision_ask` validates 0<h<=24 and stores `expires_at`. `decision_answer` expires inside the txn, then raises after it commits. `finish_apply` refuses a CANCELLED decision (`test_finish_apply_refuses_an_expired_decision`). |
+| Done when: expiry silent, wait not ended early | met | `_expire` only updates the decision, writes its file and logs `decision_expired`. Nothing touches tasks, alerts or the orchestrator, which the sweep test checks (`alert.assert_not_called`, tasks/packet unchanged). `decision_wait` sleeps until its own timeout, then returns `EXPIRED`/`timeout` (`test_expired_decision_waits_until_its_own_timeout`). A hub answer to an expired decision is acked REJECTED in `agentctl._deliver_command`, and no notice is typed. |
+| Done when: question naming open run decision refused by ask and hook | met | `inbox_ask` checks `open_run_decision` before `ensure_inbox`. The hook checks every item first and creates nothing when one matches (`test_pretool_preflights_all_questions_for_open_run_decisions`). |
+| Done when: rules no longer show a decision twice | met | ORCHESTRATOR.section.md Finish step 5, Asking step 2 and Agent Hub messages now say: hub online means print in chat, run a background `decision wait`, and no popup. Deadline rules were added. |
+| Tests | `python3 -m pytest -q -p no:cacheprovider .agent-system/tests`: exit 0, 340 passed, 133 subtests (I re-ran it) | log: `.orchestrator/runs/deadlines/logs/checks-T1-96f1fd0290aeb7b3/review-pytest.log`. npm gen/test not re-run here: the parallel test check covers it, and the worker reported exit 0. |
+| Scope | OK | All 11 files are owned paths. Schema copy matches source (same blob hashes `26b6bc0..e5f20d3`). The new fixture is picked up by directory glob in `contract.test.ts` and `test_hubschema.py`, so it needs no registration. |
+| Concurrency | OK | The sweep scans without the lock and checks again inside `txn`. It raises `_NoDueDecisions` so `txn` does not save. `decision_ask` is never called inside a `txn`, so the sweep at its start cannot lock against itself. |
+| Correctness / security | OK (minor notes below) | |
+
+**Findings:**
+1. **minor**: `.agent-system/scheduler.py:2864`: `expire_due_decisions` silently swallows every exception with `except Exception: continue` and logs nothing. This hides programming errors as well as broken runs. The separate `except _NoDueDecisions: continue` at :2862 does the same thing and is redundant. Also, `_expire` writes the decision `.md` file before `txn` saves state. If `store.save` fails, the file says CANCELLED/Expired while the state stays PENDING.
+2. **minor**: `.agent-system/scheduler.py:2823`: `open_run_decision` loops over `store.list_runs()`, which returns state JSON unvalidated, and calls `state.get` without a guard. One malformed `state.json` (valid JSON but not a dict, like the `[]` used in the sweep test) raises AttributeError. That breaks `scheduler.py ask`, `agentctl ask`, and every AskUserQuestion routed by the hook, which falls back to the generic "Could not route" deny. `decision_list` has the same fragility already, but this check now sits on the question path.
+3. **minor**: `.agent-system/scripts/hub-hooks.py:105`: `_pretool` tells the duplicate refusal from other `SchedulerError`s by matching a substring of the message (`"is already open as a decision in run"`). It also repeats the generic deny dict that the `except Exception` branch already returns. Rewording the message in `scheduler.py` would quietly turn the pointer back into the generic deny. A dedicated exception subclass or a returned match would be sturdier.
+
+**Required fixes:** none (PASS).
+
+**Unresolved questions:** none.
+
+### Known issues (accepted: no fix rounds left)
+
+Minor, from the review: (1) expire_due_decisions skips unreadable runs without logging, and a decision file is written before the state is saved; (2) open_run_decision fails on a state.json that is valid JSON but not an object; (3) the hook recognises a duplicate refusal by its message text.
+
+## Integration: merged (29/12/26 11:45)
+
+- On `agent/integration-deadlines` at 00fc6716de6e; `.agent-system/scripts/verify.sh --quick` passed (log `.orchestrator/runs/deadlines/logs/post-merge-T1-a1.log`)
+
+## Final gate: PASS (29/12/26 12:12)
+
+- `.agent-system/scripts/verify.sh` exit 0 on agent/integration-deadlines at 43e9c59bb323 (log `.orchestrator/runs/deadlines/logs/verify-1798521082.log`)
+- Task MERGED; run DONE
