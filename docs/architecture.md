@@ -107,6 +107,23 @@ The **process** is ordinary code. A prompt can ask, but only code can refuse.
 The reason for this split: a model may forget or misread an instruction, so rules that matter most are moved into code
 where possible. Section 11 lists the ones that still depend on instructions.
 
+**Who triggers each step?** If the model has to remember to do it, the step depends on prompting. If it happens whatever
+the model does, it is code. The usual pattern is: a prompt makes the model run a command, and code does the rest.
+
+| Step | What triggers it | What does the work |
+|---|---|---|
+| Send a decision | Prompting: the rules tell the orchestrator when to run `decision ask` | Code: the scheduler saves it, the connector sends it to the hub |
+| Send a question | Prompting: the rules say to use `agentctl ask` | Code: same path as a decision |
+| Claude opens a question popup instead | Code: a hook catches it if the hub connector is running | Code: the hook cancels the popup and sends the question to the hub |
+| Install the hooks | You run `agent-kit create` or `update` | Code: `install.sh` writes them into `.claude/settings.json` |
+| Run the hooks | Code: Claude Code runs them on events such as "chat started" or "file written" | Code: Python scripts |
+| Deliver your phone answer | Code: the connector keeps checking for new messages | Code: it records the answer, then types a message into the chat |
+| Act on your answer | Prompting: the orchestrator reads the message and runs the next command | Code: the scheduler checks that the decision is answered and unused |
+
+The popup hook shows why both are needed: the rules already say to use `agentctl ask`, but a model can forget. These hooks
+work only in Claude Code. With another orchestrator, such as Codex, sending questions to the hub depends on prompting
+alone. The scheduler's own checks work with any program.
+
 ## 3. The two halves: kit and Agent Hub
 
 | | Kit | Agent Hub |
