@@ -198,3 +198,7 @@ correctly shows two (status card and banner). The page itself is right; the test
 
 - `.agent-system/scripts/verify.sh` exit 0 on agent/integration-deadlines at 43e9c59bb323 (log `.orchestrator/runs/deadlines/logs/verify-1798521082.log`)
 - Task MERGED; run DONE
+
+## Finished (29/12/26 13:48)
+
+- merged into hub/plan (decision D1)

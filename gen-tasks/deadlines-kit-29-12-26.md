@@ -209,3 +209,7 @@ Minor, from the review: (1) expire_due_decisions skips unreadable runs without l
 
 - `.agent-system/scripts/verify.sh` exit 0 on agent/integration-deadlines at 43e9c59bb323 (log `.orchestrator/runs/deadlines/logs/verify-1798521082.log`)
 - Task MERGED; run DONE
+
+## Finished (29/12/26 13:48)
+
+- merged into hub/plan (decision D1)
