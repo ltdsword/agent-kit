@@ -308,7 +308,7 @@ export class MockHubClient implements HubClient, Simulator {
           { key: 'B', label: 'Other branch (type its name; a new name creates that branch)', input: true },
         ],
       },
-      recommend: 'A', status: 'OPEN', openedAt: now, appliedNote: 'Used by finish apply --decision D6.',
+      recommend: 'A', status: 'OPEN', openedAt: now, expiresAt: now + 24 * 60 * 60_000, appliedNote: 'Used by finish apply --decision D6.',
     };
     this.set((s) => this.touch({
       ...s,
@@ -370,7 +370,7 @@ export class MockHubClient implements HubClient, Simulator {
         { key: 'A', label: 'Replace them with valid examples', consequence: 'T3 rewrites 3 examples.' },
         { key: 'B', label: 'Keep them and add an error example', consequence: 'Shows the 400 response too.' },
       ],
-      recommend: 'B', status: 'OPEN', openedAt: Date.now(), appliedNote: 'Opus updated T3’s task plan.',
+      recommend: 'B', status: 'OPEN', openedAt: Date.now(), expiresAt: Date.now() + 24 * 60 * 60_000, appliedNote: 'Opus updated T3’s task plan.',
     };
     this.set((s) => this.touch({ ...s, decisions: [...s.decisions, d] }));
     this.notice(`New decision ${id} in thrift-demo needs you.`);

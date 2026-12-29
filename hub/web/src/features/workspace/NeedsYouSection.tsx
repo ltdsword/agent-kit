@@ -4,7 +4,7 @@ import type { Decision, Workspace } from '@/api/types';
 import { useHub, useNow } from '@/state/HubProvider';
 import { decisionPath, inFlight, needsYou } from '@/state/selectors';
 import { DECISION_STATUS } from '@/lib/status';
-import { duration } from '@/lib/time';
+import { duration, timeLeft } from '@/lib/time';
 import { KindChip, StatusChip } from '@/components/Chips';
 import { EmptyState, SectionCard } from '@/components/ui';
 import { Icon } from '@/components/Icon';
@@ -52,7 +52,8 @@ export function NeedsYouSection({ workspace, compact = false, onMore }: {
               <span className="trunc" style={{ fontWeight: 600 }}>{d.title}</span>
               <span className="meta">
                 <span>{d.agent}{d.taskId ? ` · ${d.taskId}` : ''} · {duration(d.openedAt, now)}</span>
-                {d.status !== 'OPEN' && <StatusChip look={DECISION_STATUS[d.status]} label={d.status === 'REJECTED' ? 'Rejected, fix it' : undefined} />}
+                {d.expiresAt !== undefined && <span style={{ color: d.expiresAt - now < 60 * 60_000 ? 'var(--needs-you)' : undefined }}>{timeLeft(d.expiresAt, now)}</span>}
+                {d.status !== 'OPEN' && <StatusChip look={DECISION_STATUS[d.status]} label={d.expired ? 'Expired' : d.status === 'REJECTED' ? 'Rejected, fix it' : undefined} />}
               </span>
             </span>
             <Icon name="chevron-right" style={{ color: 'var(--text-3)' }} />
@@ -113,7 +114,7 @@ export function NeedsYouSection({ workspace, compact = false, onMore }: {
                 {d.answer && <><span>{d.answer.by ?? d.answer.channel}</span><span className="trunc">{d.answer.choice}: {d.answer.label}</span></>}
               </span>
             </span>
-            <StatusChip look={DECISION_STATUS[d.status]} />
+            <StatusChip look={DECISION_STATUS[d.status]} label={d.expired ? 'Expired' : undefined} />
             <Icon name="chevron-right" style={{ color: 'var(--text-3)' }} />
           </Link>
         ))}

@@ -32,7 +32,9 @@ export function DecisionStatusCard({ decision: d, workspace: w }: { decision: De
     REPLY_SENT: `Your reply: “${d.replyText ?? ''}”. ${d.deliveredAt
       ? `Typed to Opus at ${hhmm(d.deliveredAt)}. Opus records it as your answer or asks again.`
       : 'Opus is busy; it is delivered as soon as Opus finishes its current step.'} You can still pick an option below.`,
-    CANCELLED: `Opus withdrew ${d.id}: “${d.cancelReason ?? ''}”`,
+    CANCELLED: d.expired && d.expiresAt !== undefined
+      ? `No answer by ${hhmm(d.expiresAt)}. Nothing was approved.`
+      : `Opus withdrew ${d.id}: “${d.cancelReason ?? ''}”`,
   };
 
   return (

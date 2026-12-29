@@ -5,6 +5,7 @@ export function decisionStatus(
   decision: Decision,
   latest: ReturnType<HubDatabase["latestDecisionCommand"]>,
   latestAnswer: ReturnType<HubDatabase["latestAnswerCommand"]> = latest?.type === "answer" ? latest : undefined,
+  now = Date.now(),
 ): { status: HubDecision["hub_status"]; reason: string | null } {
   if (decision.local_status === "DECIDED_BY_OPUS") return { status: "ROUTINE", reason: null };
   if (decision.local_status === "CANCELLED") return { status: "CANCELLED", reason: decision.cancel_reason };
@@ -14,6 +15,12 @@ export function decisionStatus(
     if (decision.answer?.channel === "hub") return { status: "DELIVERED", reason: null };
     if (decision.answer?.channel === "chat") return { status: "ANSWERED_ELSEWHERE", reason: null };
     return { status: "APPLIED", reason: null };
+  }
+  if (decision.local_status === "PENDING" && decision.expires_at && Date.parse(decision.expires_at) <= now) {
+    if (latestAnswer && ["QUEUED", "HELD", "DELIVERED"].includes(latestAnswer.status)) {
+      return { status: "SENT", reason: latestAnswer.status === "HELD" ? latestAnswer.status_reason : null };
+    }
+    return { status: "CANCELLED", reason: `Expired: no answer by ${decision.expires_at}` };
   }
   if (decision.answer === null && decision.local_status === "PENDING" && latest?.type === "reply" && ["QUEUED", "HELD", "DELIVERED"].includes(latest.status)) {
     // Sent as soon as it is queued: while Opus is busy the connector holds it (hub9), and the page still shows it as sent.
@@ -26,10 +33,10 @@ export function decisionStatus(
   return { status: "OPEN", reason: null };
 }
 
-export function hubDecision(db: HubDatabase, workspaceId: string, decision: Decision): HubDecision {
+export function hubDecision(db: HubDatabase, workspaceId: string, decision: Decision, now = Date.now()): HubDecision {
   const latest = db.latestDecisionCommand(workspaceId, decision.run_id, decision.decision_id);
   const latestAnswer = db.latestAnswerCommand(workspaceId, decision.run_id, decision.decision_id);
-  const derived = decisionStatus(decision, latest, latestAnswer);
+  const derived = decisionStatus(decision, latest, latestAnswer, now);
   return {
     workspace_id: workspaceId,
     hub_status: derived.status,
@@ -40,11 +47,11 @@ export function hubDecision(db: HubDatabase, workspaceId: string, decision: Deci
   };
 }
 
-export function workspaceSummary(db: HubDatabase, row: Row, kitVersion?: string): WorkspaceSummary {
+export function workspaceSummary(db: HubDatabase, row: Row, kitVersion?: string, now = Date.now()): WorkspaceSummary {
   const id = String(row.id);
   const snapshot = db.getSnapshot(id);
   const active = snapshot?.runs.find((run) => run.status === "RUNNING" || run.status === "BLOCKED");
-  const open = db.listDecisionBodies(id).filter((decision) => ["OPEN", "SENT", "REJECTED"].includes(hubDecision(db, id, decision).hub_status)).length;
+  const open = db.listDecisionBodies(id).filter((decision) => ["OPEN", "SENT", "REJECTED"].includes(hubDecision(db, id, decision, now).hub_status)).length;
   const status = row.status as WorkspaceStatus;
   return {
     id,
@@ -66,18 +73,18 @@ export function workspaceSummary(db: HubDatabase, row: Row, kitVersion?: string)
   };
 }
 
-export function workspaceDetail(db: HubDatabase, row: Row, kitVersion?: string) {
-  const workspace = workspaceSummary(db, row, kitVersion);
+export function workspaceDetail(db: HubDatabase, row: Row, kitVersion?: string, now = Date.now()) {
+  const workspace = workspaceSummary(db, row, kitVersion, now);
   const decisions_open = db.listDecisionBodies(workspace.id)
-    .map((decision) => hubDecision(db, workspace.id, decision))
+    .map((decision) => hubDecision(db, workspace.id, decision, now))
     .filter((decision) => ["OPEN", "SENT", "REJECTED"].includes(decision.hub_status));
   return { workspace, snapshot: db.getSnapshot(workspace.id), decisions_open, commands_recent: db.listCommands(workspace.id).slice(0, 50) };
 }
 
-export function historyItems(db: HubDatabase, workspaceId: string): HistoryItem[] {
+export function historyItems(db: HubDatabase, workspaceId: string, now = Date.now()): HistoryItem[] {
   const items: HistoryItem[] = [];
   for (const decision of db.listDecisionBodies(workspaceId)) {
-    const state = hubDecision(db, workspaceId, decision);
+    const state = hubDecision(db, workspaceId, decision, now);
     if (decision.local_status === "DECIDED_BY_OPUS") {
       items.push({ id: `h_${decision.run_id}_${decision.decision_id}`, at: decision.opened_at, type: "routine", run_id: decision.run_id,
         decision_id: decision.decision_id, title: decision.title, choice: null, label: null, text: decision.answer?.note || decision.cancel_reason,

@@ -3,8 +3,8 @@ import { Link } from 'react-router-dom';
 import type { Workspace } from '@/api/types';
 import { useHub, useNow } from '@/state/HubProvider';
 import { decisionPath, needsYou } from '@/state/selectors';
-import { DECISION_STATUS } from '@/lib/status';
-import { duration } from '@/lib/time';
+import { DECISION_STATUS, NEEDS_YOU } from '@/lib/status';
+import { duration, timeLeft } from '@/lib/time';
 import { KindChip, StatusChip } from '@/components/Chips';
 import { EmptyState, SectionCard } from '@/components/ui';
 import { Icon } from '@/components/Icon';
@@ -37,7 +37,10 @@ export function QuestionsSection({ workspace, compact = false, onMore }: {
             <span className="trunc" style={{ fontWeight: 600 }}>{decision.title}</span>
             <span className="meta">
               <span>{decision.agent} · {duration(decision.openedAt, now)}</span>
-              <StatusChip look={DECISION_STATUS[decision.status]} label={decision.status === 'REJECTED' ? 'Rejected, fix it' : undefined} />
+              {NEEDS_YOU.has(decision.status) && decision.expiresAt !== undefined && (
+                <span style={{ color: decision.expiresAt - now < 60 * 60_000 ? 'var(--needs-you)' : undefined }}>{timeLeft(decision.expiresAt, now)}</span>
+              )}
+              <StatusChip look={DECISION_STATUS[decision.status]} label={decision.expired ? 'Expired' : decision.status === 'REJECTED' ? 'Rejected, fix it' : undefined} />
             </span>
           </span>
           <Icon name="chevron-right" style={{ color: 'var(--text-3)' }} />

@@ -208,10 +208,13 @@ export function mapDecision(item: HubDecision, workspaceStatus: WorkspaceStatus)
     recommend: source.recommend ?? undefined,
     status: mapDecisionStatus(item.hub_status, workspaceStatus),
     openedAt: timestamp(source.opened_at),
+    expiresAt: source.expires_at ? timestamp(source.expires_at) : undefined,
+    expired: item.hub_status === 'CANCELLED'
+      && (item.status_reason?.startsWith('Expired') || source.cancel_reason?.startsWith('Expired') || false),
     answer: source.answer ? mapAnswer(source.answer) : undefined,
     replyText: command?.type === 'reply' ? command.body.text : undefined,
     rejectReason: item.hub_status === 'REJECTED' ? item.status_reason ?? undefined : undefined,
-    cancelReason: source.cancel_reason ?? undefined,
+    cancelReason: source.cancel_reason ?? item.status_reason ?? undefined,
     deliveredAt: timestamp(command?.delivered_at),
     appliedAt: item.hub_status === 'APPLIED' ? timestamp(item.updated_at) : undefined,
     approval: source.approval ? {

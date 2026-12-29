@@ -150,7 +150,8 @@ export class NotificationOutbox {
       const decisionId = value.slice(separator + 1);
       const decision = this.db.getDecisionBody(workspaceId, runId, decisionId);
       // Answered or cancelled during the batch delay: nothing to tell the user any more.
-      if (!decision || decision.local_status !== "PENDING") return undefined;
+      if (!decision || decision.local_status !== "PENDING"
+          || (decision.expires_at && Date.parse(decision.expires_at) <= this.clock())) return undefined;
       return {
         workspace_id: workspaceId,
         workspace_name: String(workspace.name),

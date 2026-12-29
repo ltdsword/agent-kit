@@ -687,6 +687,44 @@ it("treats an answered question as applied, since nothing consumes it", () => {
   expect(decisionStatus({ ...base, kind: "blocker" }, undefined).status).toBe("DELIVERED");
 });
 
+it("expires a pending decision at its deadline and refuses an answer", async () => {
+  await doHello();
+  const decision = await fixture<any>("Decision.repair-open.json");
+  decision.expires_at = new Date(now - 1).toISOString();
+  expect((await putDecision(decision)).status).toBe(204);
+
+  const detail = await (await req(`/workspaces/${ws}/decisions/r4/D3`)).json();
+  expect(detail).toMatchObject({ hub_status: "CANCELLED", status_reason: `Expired: no answer by ${decision.expires_at}` });
+  const listed = await (await req(`/workspaces/${ws}/decisions`)).json();
+  expect(listed.items[0]).toMatchObject({ hub_status: "CANCELLED", status_reason: `Expired: no answer by ${decision.expires_at}` });
+  const workspaces = await (await req("/workspaces?all=true")).json();
+  expect(workspaces.items[0].open_decisions).toBe(0);
+  const answer = await req(`/workspaces/${ws}/decisions/r4/D3/answer`, { method: "POST", body: { choice: "A" } });
+  expect(answer.status).toBe(409);
+  expect(await answer.json()).toMatchObject({ error: { code: "decision_not_answerable" } });
+  const reply = await req(`/workspaces/${ws}/decisions/r4/D3/reply`, { method: "POST", body: { text: "A" } });
+  expect(reply.status).toBe(409);
+  expect(await reply.json()).toMatchObject({ error: { code: "decision_not_answerable" } });
+});
+
+it("keeps a queued answer sent after the deadline and leaves decisions without a deadline open", async () => {
+  await doHello();
+  const decision = await fixture<any>("Decision.repair-open.json");
+  decision.expires_at = new Date(now + 1000).toISOString();
+  expect((await putDecision(decision)).status).toBe(204);
+  expect((await req(`/workspaces/${ws}/decisions/r4/D3/answer`, { method: "POST", body: { choice: "A" } })).status).toBe(201);
+  now += 1000;
+  expect((await (await req(`/workspaces/${ws}/decisions/r4/D3`)).json()).hub_status).toBe("SENT");
+
+  const noDeadline = { ...decision, decision_id: "D4", expires_at: null };
+  expect((await putDecision(noDeadline)).status).toBe(204);
+  expect((await (await req(`/workspaces/${ws}/decisions/r4/D4`)).json()).hub_status).toBe("OPEN");
+  const missingDeadline = { ...decision, decision_id: "D5" };
+  delete missingDeadline.expires_at;
+  expect((await putDecision(missingDeadline)).status).toBe(204);
+  expect((await (await req(`/workspaces/${ws}/decisions/r4/D5`)).json()).hub_status).toBe("OPEN");
+});
+
 it("sends a new pending inbox decision once after the 20 second outbox delay", async () => {
   vi.useFakeTimers();
   expect((await doHello()).response.status).toBe(200);
@@ -726,6 +764,19 @@ it("deduplicates a resynced decision and records answered or old decisions witho
   expect(send).toHaveBeenCalledOnce();
   expect(Number(db.sql.prepare("SELECT COUNT(*) AS n FROM notifications WHERE workspace_id=?").get(ws)?.n)).toBe(2);
   expect(Number(db.sql.prepare("SELECT COUNT(*) AS n FROM notifications WHERE workspace_id=? AND sent_at IS NULL").get(ws)?.n)).toBe(0);
+});
+
+it("does not notify for a decision whose deadline passed during the batch delay", async () => {
+  vi.useFakeTimers();
+  expect((await doHello()).response.status).toBe(200);
+  const send = vi.fn(async (_input: unknown, _init: any) => new Response(null, { status: 204 }));
+  attachNotifier(send);
+  expect((await putDecision(await notificationDecision({ expires_at: new Date(now - 1).toISOString() }))).status).toBe(204);
+
+  now += 20_000;
+  await vi.advanceTimersByTimeAsync(20_000);
+
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("batches a burst of three pending decisions into one request", async () => {

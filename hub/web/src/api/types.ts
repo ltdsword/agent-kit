@@ -163,6 +163,8 @@ export interface Decision {
   recommend?: string;
   status: DecisionStatus;
   openedAt: number;
+  expiresAt?: number;
+  expired?: boolean;
   answer?: Answer;
   replyText?: string;
   rejectReason?: string;

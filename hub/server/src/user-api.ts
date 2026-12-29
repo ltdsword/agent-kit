@@ -77,8 +77,9 @@ export function mountUserApi(app: Hono, deps: UserApiDependencies): void {
     const archived = c.req.query("archived") === "true";
     const cursor = c.req.query("cursor");
     const all = c.req.query("all") === "true";
-    const items = db.listWorkspaces(archived, clock(), config.recentDays ?? 15, all).map((row) => {
-      const summary = workspaceSummary(db, row, config.kitVersion);
+    const now = clock();
+    const items = db.listWorkspaces(archived, now, config.recentDays ?? 15, all).map((row) => {
+      const summary = workspaceSummary(db, row, config.kitVersion, now);
       return { ...summary, _sort: [summary.status === "ONLINE" ? 0 : 1, -(Date.parse(summary.last_seen_at ?? "1970-01-01T00:00:00Z")), summary.id] };
     });
     return c.json(page(items, cursor));
@@ -88,7 +89,7 @@ export function mountUserApi(app: Hono, deps: UserApiDependencies): void {
     const ws = c.req.param("ws") ?? "";
     const row = requireWorkspace(db, c, ws);
     if (row instanceof Response) return row;
-    return c.json(workspaceDetail(db, row, config.kitVersion));
+    return c.json(workspaceDetail(db, row, config.kitVersion, clock()));
   });
 
   app.patch(route(USER_ROUTES.archive.path), requireAuth, async (c) => {
@@ -106,9 +107,10 @@ export function mountUserApi(app: Hono, deps: UserApiDependencies): void {
     }
     const archived = (body as { archived: boolean }).archived;
     const assertion = assertionFrom(c);
-    if (db.updateArchived(ws, archived, clock())) db.audit(ws, assertion.sub, "workspace.archived", ws, { archived }, clock());
+    const now = clock();
+    if (db.updateArchived(ws, archived, now)) db.audit(ws, assertion.sub, "workspace.archived", ws, { archived }, now);
     publish("workspace", ws, ws);
-    return c.json(workspaceSummary(db, db.getWorkspace(ws)!, config.kitVersion));
+    return c.json(workspaceSummary(db, db.getWorkspace(ws)!, config.kitVersion, now));
   });
 
   app.get(route(USER_ROUTES.decisions.path), requireAuth, (c) => {
@@ -118,8 +120,9 @@ export function mountUserApi(app: Hono, deps: UserApiDependencies): void {
     const status = c.req.query("status");
     const run = c.req.query("run");
     const cursor = c.req.query("cursor");
+    const now = clock();
     let items = db.listDecisionBodies(ws).map((decision) => {
-      const derived = hubDecision(db, ws, decision);
+      const derived = hubDecision(db, ws, decision, now);
       return { ...derived, _sort: [-Date.parse(decision.opened_at), decision.run_id, decision.decision_id] };
     });
     if (status) items = items.filter((item) => item.hub_status === status);
@@ -132,7 +135,7 @@ export function mountUserApi(app: Hono, deps: UserApiDependencies): void {
     const workspace = requireWorkspace(db, c, ws);
     if (workspace instanceof Response) return workspace;
     const decision = db.getDecisionBody(ws, c.req.param("run") ?? "", c.req.param("id") ?? "");
-    return decision ? c.json(hubDecision(db, ws, decision)) : apiError(c, "not_found", "decision not found");
+    return decision ? c.json(hubDecision(db, ws, decision, clock())) : apiError(c, "not_found", "decision not found");
   });
 
   app.post(route(USER_ROUTES.answer.path), requireAuth, async (c) => {
@@ -145,7 +148,8 @@ export function mountUserApi(app: Hono, deps: UserApiDependencies): void {
     const decisionId = c.req.param("id") ?? "";
     const decision = db.getDecisionBody(ws, runId, decisionId);
     if (!decision) return apiError(c, "not_found", "decision not found");
-    const state = hubDecision(db, ws, decision);
+    const now = clock();
+    const state = hubDecision(db, ws, decision, now);
     if (state.hub_status !== "OPEN" && state.hub_status !== "REJECTED") {
       // The same person sending the same answer again (a repeated request) gets the existing command, not an error.
       const previous = db.latestAnswerCommand(ws, runId, decisionId);
@@ -178,7 +182,7 @@ export function mountUserApi(app: Hono, deps: UserApiDependencies): void {
     if (body.value.followup !== undefined) commandBody.followup = body.value.followup;
     if (selectedFollowupValue !== undefined) commandBody.value = selectedFollowupValue;
     const command = db.createCommand({ workspaceId: ws, type: "answer", runId, decisionId, body: commandBody, by: assertion.sub,
-      now: clock(), expiresAt: null });
+      now, expiresAt: null });
     publish("command", ws, command.id);
     publish("decision", ws, `${runId}/${decisionId}`);
     publish("history", ws, command.id);
@@ -195,12 +199,13 @@ export function mountUserApi(app: Hono, deps: UserApiDependencies): void {
     const decisionId = c.req.param("id") ?? "";
     const decision = db.getDecisionBody(ws, runId, decisionId);
     if (!decision) return apiError(c, "not_found", "decision not found");
-    const state = hubDecision(db, ws, decision);
+    const now = clock();
+    const state = hubDecision(db, ws, decision, now);
     if (!["OPEN", "SENT", "REJECTED"].includes(state.hub_status)) return apiError(c, "decision_not_answerable", "decision is not open, sent, or rejected");
     if (row.status !== "ONLINE") return apiError(c, "workspace_not_online", "workspace is not online");
     const assertion = assertionFrom(c);
     const command = db.createCommand({ workspaceId: ws, type: "reply", runId, decisionId, body: body.value, by: assertion.sub,
-      now: clock(), expiresAt: null });
+      now, expiresAt: null });
     publish("command", ws, command.id);
     publish("decision", ws, `${runId}/${decisionId}`);
     publish("history", ws, command.id);
@@ -260,7 +265,7 @@ export function mountUserApi(app: Hono, deps: UserApiDependencies): void {
     if (requireWorkspace(db, c, ws) instanceof Response) return requireWorkspace(db, c, ws) as Response;
     const type = c.req.query("type");
     const run = c.req.query("run");
-    let items = historyItems(db, ws);
+    let items = historyItems(db, ws, clock());
     if (type) items = items.filter((item) => item.type === type);
     if (run) items = items.filter((item) => item.run_id === run);
     return c.json(page(items.map((item) => ({ ...item, _sort: [-Date.parse(item.at), item.id] })), c.req.query("cursor")));

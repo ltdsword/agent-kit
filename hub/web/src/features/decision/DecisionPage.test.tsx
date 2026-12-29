@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -11,7 +11,7 @@ import type { Decision } from '@/api/types';
 import { branchError, useDecisionForm } from './useDecisionForm';
 
 let client: MockHubClient;
-afterEach(() => client?.dispose());
+afterEach(() => { client?.dispose(); vi.useRealTimers(); });
 
 function renderAt(path: string) {
   client = new MockHubClient({ delays: { load: 0, deliver: 20, apply: 20, prompt: 20, reply: 5000, finish: 20 }, heartbeat: false });
@@ -52,6 +52,26 @@ describe('Decision screen', () => {
     act(() => c.actions({ decisionKey: 'ws_k3m9q2/r4/D3' }).find((a) => a.label.startsWith('Opus cancels'))!.run());
     expect(await screen.findByText(/while you were reading/i)).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
+  });
+
+  it('shows time left and hides the form when the deadline passes', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    const c = renderAt('/w/ws_k3m9q2/d/r4/D3');
+    const expiresAt = c.getSnapshot().decisions.find((decision) => decision.id === 'D3')!.expiresAt!;
+    expect(screen.getByText(/due in 24h/)).toBeTruthy();
+
+    await act(async () => {
+      vi.setSystemTime(expiresAt);
+      vi.advanceTimersByTime(15_000);
+    });
+
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('button', { name: /review answer|choose an option/i })).toBeNull();
+    expect(screen.getByText('Expired')).toBeTruthy();
+    expect(screen.getByText(/Nothing was approved\./)).toBeTruthy();
+    expect(screen.getByText(/D3 expired while you were reading\. Nothing was approved\./)).toBeTruthy();
   });
 
   it('sends a "chat something" reply without choosing an option', async () => {

@@ -64,6 +64,27 @@ describe('protocol v2 adapter', () => {
     expect(mapDecision({ ...open, hub_status: 'SENT' }, 'OFFLINE').status).toBe('WAITING');
   });
 
+  it('maps expiration details and keeps decisions without a deadline unchanged', () => {
+    const open = openDecisionFixture as unknown as HubDecision;
+    const expiresAt = '2026-10-29T08:00:00.000Z';
+    const expired = mapDecision({
+      ...open, hub_status: 'CANCELLED', status_reason: `Expired: no answer by ${expiresAt}`,
+      decision: { ...open.decision, expires_at: expiresAt, cancel_reason: null },
+    }, 'RUNNING');
+    expect(expired).toMatchObject({
+      status: 'CANCELLED', expiresAt: Date.parse(expiresAt), expired: true,
+      cancelReason: `Expired: no answer by ${expiresAt}`,
+    });
+    const noDeadline = mapDecision(open, 'RUNNING');
+    expect(noDeadline.expiresAt).toBeUndefined();
+    expect(noDeadline.expired).toBe(false);
+    const cancelReasonExpired = mapDecision({
+      ...open, hub_status: 'CANCELLED', status_reason: null,
+      decision: { ...open.decision, cancel_reason: `Expired: no answer by ${expiresAt}` },
+    }, 'RUNNING');
+    expect(cancelReasonExpired).toMatchObject({ expired: true, cancelReason: `Expired: no answer by ${expiresAt}` });
+  });
+
   it('adapts every decision list item and orders the list newest first', () => {
     const open = openDecisionFixture as unknown as HubDecision;
     const reply = replyDecisionFixture as unknown as HubDecision;

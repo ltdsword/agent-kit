@@ -1,5 +1,12 @@
 const MIN = 60_000;
 
+export function timeLeft(expiresAt: number, now: number): string {
+  const diff = expiresAt - now;
+  if (diff < MIN) return 'due now';
+  if (diff < 60 * MIN) return `due in ${Math.floor(diff / MIN)}m`;
+  return `due in ${Math.floor(diff / (60 * MIN))}h`;
+}
+
 export function hhmm(ts: number): string {
   const d = new Date(ts);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;

@@ -249,7 +249,7 @@ export function seedDecisions(now: number): Decision[] {
         { key: 'B', label: 'Drop T2’s name change, keep only the email part', consequence: 'T2 merges without touching the name check. T1’s version stays.' },
         { key: 'C', label: 'Stop T2, I’ll handle it', consequence: 'T2 becomes BLOCKED, worker-2 is released, T3 waits for you.' },
       ],
-      recommend: 'A', status: 'OPEN', openedAt: now - 4 * MIN, appliedNote: 'Used by repair --decision D3.',
+      recommend: 'A', status: 'OPEN', openedAt: now - 4 * MIN, expiresAt: now + 24 * 60 * MIN, appliedNote: 'Used by repair --decision D3.',
     },
     {
       workspaceId: 'ws_k3m9q2', runId: 'r4', id: 'D4', kind: 'worker_approval', agent: 'worker-3', taskId: 'T4',
@@ -263,7 +263,7 @@ export function seedDecisions(now: number): Decision[] {
         { key: 'A', label: 'Approve once', consequence: 'worker-3 runs this one command. The next install asks again.' },
         { key: 'B', label: 'Deny', consequence: 'worker-3 is told not to install. Opus re-plans T4 without zod.' },
       ],
-      recommend: 'A', status: 'OPEN', openedAt: now - 14 * MIN, appliedNote: 'Opus pressed 1 in worker-3’s terminal. The install ran.',
+      recommend: 'A', status: 'OPEN', openedAt: now - 14 * MIN, expiresAt: now + 24 * 60 * MIN, appliedNote: 'Opus pressed 1 in worker-3’s terminal. The install ran.',
     },
     {
       workspaceId: 'ws_k3m9q2', runId: 'r4', id: 'D2', kind: 'question', agent: 'orchestrator', taskId: 'T4',
@@ -303,7 +303,7 @@ export function seedDecisions(now: number): Decision[] {
         { key: 'B', label: 'Narrow T3 to code only', consequence: 'T3 merges without running the migration. You run it yourself.' },
         { key: 'C', label: 'Give up T3', consequence: 'T3 becomes FAILED. The rest of r7 continues.' },
       ],
-      recommend: 'A', status: 'OPEN', openedAt: now - 22 * MIN, appliedNote: 'Used by task-unblock --decision D2.',
+      recommend: 'A', status: 'OPEN', openedAt: now - 22 * MIN, expiresAt: now + 24 * 60 * MIN, appliedNote: 'Used by task-unblock --decision D2.',
     },
   ];
 }
