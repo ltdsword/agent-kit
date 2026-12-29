@@ -833,7 +833,11 @@ Free GitHub Pages needs a public repository.
 
 ## 12. More documentation
 
-The [Agent Hub guide](docs/agent-hub.md) covers setup, questions, decisions, deadlines, phone actions, and troubleshooting.
+In `docs/`:
+
+- [Architecture](docs/architecture.md): the parts of the system, what each one does, and what is prompting and what is code.
+- [Flow](docs/flow.md): what happens step by step, from your request to the merge, and through Agent Hub.
+- [Agent Hub guide](docs/agent-hub.md): setup, questions, decisions, deadlines, phone actions, and troubleshooting.
 
 Inside `.agent-system/` (copied into every workspace):
 

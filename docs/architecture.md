@@ -321,16 +321,16 @@ share the worker slots.
 stateDiagram-v2
   [*] --> PENDING: decision ask
   PENDING --> ANSWERED: your answer, in your words
-  PENDING --> CANCELLED: withdrawn
+  PENDING --> CANCELLED: withdrawn, or deadline passed
   ANSWERED --> Used: one command consumes it
   [*] --> DECIDED_BY_OPUS: routine call, reason recorded
 ```
 
 `Used` isn't a separate status: the decision stays `ANSWERED` and its `consumed_by` field is filled in.
 
-> **Being added now:** every question and decision gets a deadline of at most 24 hours. An expired one becomes
-> `CANCELLED`, approves nothing, and sends nothing to the orchestrator. This is in the `deadlines` run and wasn't
-> merged when this page was written.
+**Deadlines.** Every question and decision has a deadline: 24 hours by default, which is also the maximum, or less with
+`--deadline HOURS`. An expired one becomes `CANCELLED` with the reason "Expired: ...". It approves nothing, sends nothing
+to the orchestrator, and a late answer is refused. The website shows it as "Expired".
 
 ## 9. Decisions: how the user stays in control
 
@@ -354,7 +354,9 @@ Problems are split into two groups.
 rules cover them.
 
 **Question or decision?** Questions are for small choices outside a run and live in the `inbox` run. Choices
-inside a run are decisions of that run. The `deadlines` run also adds checks that refuse a duplicate question.
+inside a run are decisions of that run. Code refuses a
+question that names a decision still open in a run, such as `D3`. A duplicate that doesn't name the decision can't be
+detected by code, so only the orchestrator's rules cover it.
 
 ## 10. Agent Hub components
 

@@ -311,8 +311,12 @@ popup appears as usual.
 **Waiting.** The orchestrator starts `S decision wait` in the background. When it ends, the orchestrator continues,
 even if the hub's typed message was missed.
 
-> **Being added now (the `deadlines` run):** a deadline of at most 24 hours on every question and decision, and a check
-> that refuses a question when the open run already has a decision for it.
+**Deadlines.** Every question and decision expires after 24 hours, or sooner if the orchestrator set a shorter deadline.
+Expiry approves nothing and sends nothing to the orchestrator, and a late answer is refused. If you still want to answer,
+ask the orchestrator to open it again.
+
+**No duplicates.** A question that names a decision still open in a run (for example `D3`) is refused, and the
+orchestrator is pointed to that decision.
 
 ## 11. Agent Hub: from workspace to website
 
@@ -408,6 +412,7 @@ the connector returns. If the computer itself is offline, the website can't send
 | Rejected | The workspace refused it, for example because it was already answered |
 | Answered in the terminal | You answered in chat |
 | Cancelled by Opus | The orchestrator withdrew it |
+| Expired | The deadline passed without an answer. Nothing was approved |
 
 **Replies.** Typing a reply to a *question* counts as its answer. A reply to a *decision* is only a message to the
 orchestrator: the decision stays pending until an option is recorded.
