@@ -1,0 +1,24 @@
+{
+  "run_id": "r4",
+  "decision_id": "D4",
+  "kind": "question",
+  "task_id": null,
+  "agent": "orchestrator",
+  "title": "Choose a release option",
+  "question": "Which release option should be used?",
+  "options": [
+    {"key": "A", "label": "Release now", "consequence": null},
+    {"key": "B", "label": "Wait", "consequence": null}
+  ],
+  "recommend": "A",
+  "followup": null,
+  "local_status": "CANCELLED",
+  "answer": null,
+  "consumed_by": null,
+  "opened_at": "2026-10-28T08:00:00Z",
+  "expires_at": "2026-10-29T08:00:00Z",
+  "cancel_reason": "Expired: no answer by 2026-10-29T08:00:00Z",
+  "evidence": [],
+  "note": null,
+  "approval": null
+}

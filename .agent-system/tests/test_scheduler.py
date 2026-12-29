@@ -1159,6 +1159,94 @@ class TestDecisions(Base):
         alert.assert_called_once_with(self.s.project_root, self.cfg, "Decision D1 needs you", "Choose")
         self.assertEqual(self.s.store.load("r1")["decisions"][result["decision"]]["status"], "PENDING")
 
+    def test_deadlines_default_validate_shorter_and_support_legacy_decisions(self):
+        self.s.create_run("r1", [self.task("T1", trivial=True)])
+        default = self.s.decision_ask("r1", "question", "Default?", "Pick", ["A=one", "B=two"])
+        decision = self.s.store.load("r1")["decisions"][default["decision"]]
+        self.assertEqual(default["expires_at"], decision["expires_at"])
+        self.assertEqual(S.expires_at(decision) - S._utc_datetime(decision["created_at"]), S._dt.timedelta(hours=24))
+        shorter = self.s.decision_ask("r1", "question", "Short?", "Pick", ["A=one", "B=two"],
+                                      deadline_hours=2.5)
+        short_decision = self.s.store.load("r1")["decisions"][shorter["decision"]]
+        self.assertEqual(S.expires_at(short_decision) - S._utc_datetime(short_decision["created_at"]),
+                         S._dt.timedelta(hours=2.5))
+        maximum = self.s.decision_ask("r1", "question", "Maximum?", "Pick", ["A=one", "B=two"],
+                                      deadline_hours=24)["decision"]
+        maximum_decision = self.s.store.load("r1")["decisions"][maximum]
+        self.assertEqual(S.expires_at(maximum_decision) - S._utc_datetime(maximum_decision["created_at"]),
+                         S._dt.timedelta(hours=24))
+        for invalid in (0, 25, float("nan")):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(
+                    S.SchedulerError, "--deadline must be more than 0 and at most 24 hours"):
+                self.s.decision_ask("r1", "question", "Invalid?", "Pick", ["A=one", "B=two"],
+                                    deadline_hours=invalid)
+        legacy = {"created_at": "2026-01-02T03:04:05"}
+        self.assertEqual(S.expires_at(legacy), S._dt.datetime.fromisoformat("2026-01-03T03:04:05+00:00"))
+
+    def test_expiry_sweep_changes_only_due_decisions_and_runs(self):
+        self.s.create_run("r1", [self.task("T1", trivial=True)])
+        due = self.s.decision_ask("r1", "question", "Due?", "Pick", ["A=one", "B=two"], task="T1")["decision"]
+        future = self.s.decision_ask("r1", "question", "Future?", "Pick", ["A=one", "B=two"])["decision"]
+        untouched = self.s.inbox_ask("Later?", "Pick", ["A=one", "B=two"], "A")["decision"]
+        first = self.s.store.load("r1")
+        first["decisions"][due]["expires_at"] = "2020-01-01T00:00:00Z"
+        first["decisions"][future]["expires_at"] = "2099-01-01T00:00:00Z"
+        self.s.store.save(first)
+        second = self.s.store.load("inbox")
+        second["decisions"][untouched]["expires_at"] = "2099-01-01T00:00:00Z"
+        self.s.store.save(second)
+        broken_dir = self.s.store.run_dir("broken")
+        broken_dir.mkdir(parents=True)
+        (broken_dir / "state.json").write_text("[]\n")
+        tasks_before = copy.deepcopy(first["tasks"])
+        packet = self.repo / "packets" / "T1.md"
+        packet_before = packet.read_text()
+
+        with mock.patch.object(self.s.store, "save", wraps=self.s.store.save) as save, \
+                mock.patch.object(S, "local_alert") as alert:
+            self.assertEqual(self.s.expire_due_decisions(), 1)
+
+        self.assertEqual(save.call_count, 1)
+        self.assertEqual(save.call_args.args[0]["run_id"], "r1")
+        alert.assert_not_called()
+        after = self.s.store.load("r1")
+        self.assertEqual(after["tasks"], tasks_before)
+        self.assertEqual(after["decisions"][due]["status"], "CANCELLED")
+        self.assertTrue(after["decisions"][due]["expired"])
+        self.assertEqual(after["decisions"][future]["status"], "PENDING")
+        self.assertEqual(packet.read_text(), packet_before)
+        self.assertEqual(after["events"][-1]["kind"], "decision_expired")
+
+    def test_late_answer_persists_expiry_without_approving_or_touching_task(self):
+        self.s.create_run("r1", [self.task("T1", trivial=True)])
+        did = self.s.decision_ask("r1", "blocker", "Approve?", "Pick", ["A=yes", "B=no"], task="T1")["decision"]
+        state = self.s.store.load("r1")
+        state["decisions"][did]["expires_at"] = "2020-01-01T00:00:00Z"
+        self.s.store.save(state)
+        tasks_before = copy.deepcopy(state["tasks"])
+        packet = self.repo / "packets" / "T1.md"
+        packet_before = packet.read_text()
+        with self.assertRaisesRegex(S.SchedulerError, f"{did} expired at .*nothing was approved"):
+            self.s.decision_answer("r1", did, "A", quote="A")
+        after = self.s.store.load("r1")
+        self.assertEqual(after["decisions"][did]["status"], "CANCELLED")
+        self.assertTrue(after["decisions"][did]["expired"])
+        self.assertIsNone(after["decisions"][did]["answer"])
+        self.assertEqual(after["tasks"], tasks_before)
+        self.assertEqual(packet.read_text(), packet_before)
+        decision_file = (self.s.store.run_dir("r1") / "decisions" / f"{did}.md").read_text()
+        self.assertIn("- Deadline: 2020-01-01T00:00:00Z", decision_file)
+        self.assertIn("- Cancelled: Expired: no answer by 2020-01-01T00:00:00+00:00", decision_file)
+
+    def test_inbox_question_cannot_duplicate_open_run_decision(self):
+        self.s.create_run("r1", [self.task("T1", trivial=True)])
+        did = self.s.decision_ask("r1", "question", "Choose D1", "Pick", ["A=one", "B=two"])["decision"]
+        with self.assertRaisesRegex(S.SchedulerError, rf"{did} is already open as a decision in run r1"):
+            self.s.inbox_ask(f"Follow up on {did}", "Pick one.", ["A=one", "B=two"], "A")
+        self.s.decision_answer("r1", did, "A", quote=f"{did} A")
+        accepted = self.s.inbox_ask(f"Follow up on {did}", "Pick one.", ["A=one", "B=two"], "A")
+        self.assertEqual(accepted["decision"], "D1")
+
     def test_question_accepts_a_typed_reply_as_its_answer(self):
         question = self.s.inbox_ask("Push?", "Push now?", ["A=Push", "B=Not yet"], "A")["decision"]
         answer = self.s.decision_answer("inbox", question, "reply", "Later", quote="Later")
@@ -1307,10 +1395,24 @@ class TestDecisions(Base):
             self.s.decision_answer("r1", did, "B", quote="B")
         d2 = self.s.decision_ask("r1", "question", "Other?", "q", ["A=x", "B=y"])["decision"]
         self.s.decision_cancel("r1", d2, "superseded")
+        self.assertEqual(self.s.decision_wait("r1", d2)["status"], "CANCELLED")
         with self.assertRaisesRegex(S.SchedulerError, "CANCELLED"):
             self.s.decision_answer("r1", d2, "A", quote="A")
         with self.assertRaisesRegex(S.SchedulerError, "at least 2 options"):
             self.s.decision_ask("r1", "question", "t", "q", ["A=only"])
+
+    def test_expired_decision_waits_until_its_own_timeout(self):
+        self.s.create_run("r1", [self.task("T1", trivial=True)])
+        did = self.s.decision_ask("r1", "question", "Which?", "Pick", ["A=one", "B=two"])["decision"]
+        state = self.s.store.load("r1")
+        state["decisions"][did]["expires_at"] = "2020-01-01T00:00:00Z"
+        self.s.store.save(state)
+        ticks = iter(range(100))
+        sleeps = []
+        result = self.s.decision_wait("r1", did, timeout_s=3, interval_s=1,
+                                      sleep=sleeps.append, clock=lambda: next(ticks))
+        self.assertEqual(result, {"decision": did, "status": "EXPIRED", "result": "timeout"})
+        self.assertEqual(sleeps, [1, 1])
 
     def test_routine_fix_rounds_then_critical(self):
         self.cfg["decisions"]["routine_repairs"] = 1
@@ -1726,6 +1828,17 @@ class TestFinish(WorkspaceBase):
         self.assertTrue(self.s._is_critical(st, "finish", None))
         self.s.cfg["decisions"]["require_user_for"] = []
         self.assertTrue(self.s._is_critical(st, "finish", None))  # config cannot make merging routine
+
+    def test_finish_apply_refuses_an_expired_decision(self):
+        self.done_run()
+        self.s.report("r1")
+        did = self.s.finish_ask("r1", "B")["decision"]
+        state = self.s.store.load("r1")
+        state["decisions"][did]["expires_at"] = "2020-01-01T00:00:00Z"
+        self.s.store.save(state)
+        self.assertEqual(self.s.expire_due_decisions(), 1)
+        with self.assertRaisesRegex(S.SchedulerError, "must be an answered, unused finish decision"):
+            self.s.finish_apply("r1", did)
 
     def test_merge_locally_into_this_branch_fast_forwards_and_cleans_up(self):
         isha = self.done_run()
@@ -2727,3 +2840,16 @@ class FinishAskCliTests(unittest.TestCase):
         with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
             parser.parse_args(["finish", "ask", "--run", "r1"])
         self.assertEqual(parser.parse_args(["finish", "ask", "--run", "r1", "--recommend", "B"]).recommend, "B")
+
+    def test_deadline_is_available_for_all_question_commands(self):
+        parser = S.build_parser()
+        ask = parser.parse_args(["ask", "--title", "Question", "--question", "Pick", "--option", "A=one",
+                                 "--option", "B=two", "--recommend", "A", "--deadline", "2"])
+        decision = parser.parse_args(["decision", "ask", "--run", "r1", "--kind", "question", "--title",
+                                      "Question", "--question", "Pick", "--option", "A=one", "--option",
+                                      "B=two", "--deadline", "2"])
+        finish = parser.parse_args(["finish", "ask", "--run", "r1", "--recommend", "B", "--deadline", "2"])
+        self.assertEqual((ask.deadline, decision.deadline, finish.deadline), (2, 2, 2))
+        action = next(a for a in parser._subparsers._group_actions[0].choices["ask"]._actions
+                      if a.dest == "deadline")
+        self.assertIn("default: 24; maximum: 24", action.help)

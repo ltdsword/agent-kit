@@ -248,6 +248,10 @@ export interface Decision {
   answer: Answer | null;
   consumed_by: string | null;
   opened_at: Timestamp;
+  /**
+   * When the user decision expires; an expired decision approves nothing.
+   */
+  expires_at?: Timestamp | null;
   cancel_reason: string | null;
   /**
    * @maxItems 20

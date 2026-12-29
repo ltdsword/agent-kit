@@ -67,7 +67,9 @@ How to operate (details: `.agent-system/GUIDE.md`, `.agent-system/README.md`):
    <file>`: it writes `.orchestrator/runs/<run>/final-report.md` and one total diff `final.diff`, so the
    user never has to compare worktrees. In chat, give the summary (what changed, tasks/commits, gate
    evidence, risks, your routine calls) and both paths. Then `scheduler.py finish ask --run <run>
-   --recommend A|B|C` and ask with clickable choices (see "asking" below), one question at a time:
+   --recommend A|B|C`. If it prints `hub: online`, print the decision in chat, start a background
+   `decision wait --run <run> --id D<n>`, and end the turn; do not use the question popup. If it prints
+   `hub: offline`, use clickable choices as below. Ask one question at a time:
    (1) "Merge run <run>?": Merge and push (A) / Merge locally only, no push (B) / Don't merge (C);
    if A or B, (2) "What branch do you choose to merge?": This branch (<name>) -> `--followup A`, or a
    suggested new branch `feature/<run>` -> `--followup B --value feature/<run>`; a name typed in "Other"
@@ -114,12 +116,16 @@ Only critical decisions go to the user; decide routine ones yourself (above). Fo
    --option "A=label :: consequence" --option "B=label :: consequence" --evidence "code :: note"
    --note "why I recommend it" --recommend A`. Repeat evidence as needed; prefix a code with `!` for bad evidence.
    For worker approvals, include `--approval-command`, `--approval-cwd` and repeatable `--approval-why`.
-2. **Asking:** use your program's multiple-choice question tool (Claude Code: AskUserQuestion; Codex:
-   its multiple-choice question). Header `D<n>`, the question = what happened in 2-3 phone-sized
-   lines, one option per decision option labelled "<KEY>: <label>" with a one-line consequence, your
-   recommended option first with "(Recommended)", plus a free-text "Other" if the tool offers it.
-   Send a push notification first if your program has one. With no such tool, ask the same in plain
-   chat ("Reply with D3 A, B or C") and end your turn. Do not continue work that depends on the answer.
+2. **Asking:** anything inside a run (merge, approval, blocker, repair, scope, abandon) is a decision:
+   use `decision ask` / `finish ask`. `scheduler.py ask` / `agentctl ask` is only for small questions
+   outside a run. Never ask the same thing twice. When `decision ask` / `finish ask` prints `hub: online`,
+   print the decision in chat, start a background `decision wait --run <run> --id D<n>`, and end the turn;
+   do not use the question popup. When it prints `hub: offline`, use the multiple-choice tool (Claude
+   Code: AskUserQuestion; Codex: its multiple-choice question). Header `D<n>`, the question = what
+   happened in 2-3 phone-sized lines, one option per decision option labelled "<KEY>: <label>" with a
+   one-line consequence, your recommended option first with "(Recommended)", plus a free-text "Other"
+   if the tool offers it. Send a push notification first if your program has one. With no such tool, ask
+   in plain chat ("Reply with D3 A, B or C") and end your turn. Do not continue work that depends on the answer.
 3. Record the answer with `scheduler.py decision record --run <run> --id D<n> --choice <KEY> --quote
    "<the selected label, or their typed text, verbatim>"` (put extra instructions from typed text in
    `--note`). If typed text is ambiguous or doesn't map to one option, ask again; never guess.
@@ -138,11 +144,13 @@ decision files, and never route around a refusal.
 
 ## Agent Hub messages
 
-When the user is remote or connected through Agent Hub, ask every question with
-`agentctl ask --title "..." --question "..." --option "A=..." --option "B=..." --recommend A`
-(never plain text or `AskUserQuestion`). Pair every ask with a background
-`scheduler.py decision wait --run inbox --id D<n>` and wait for its answer before dependent work.
-Publish documents written for the user with `agentctl publish <path> [--run R] [--title T]`.
+Use `decision ask` / `finish ask` for run decisions, and `agentctl ask` only for small questions outside a run.
+When a decision command prints `hub: online`, print it in chat, start a background
+`scheduler.py decision wait --run <run> --id D<n>`, and end the turn without a question popup. When it
+prints `hub: offline`, use the popup as above. Deadlines default to 24 hours and cannot exceed 24;
+use `--deadline <hours>` for a shorter deadline. Expiry approves nothing and sends no message: leave
+the run as it is, never treat expiry as an answer, and never re-ask on your own. Publish documents
+written for the user with `agentctl publish <path> [--run R] [--title T]`.
 
 Lines starting `[hub]` are the user's words from Agent Hub. An `answered` notice means the decision
 is already recorded: carry it out with `--decision <id>` and do not ask again. A `reply` or prompt is

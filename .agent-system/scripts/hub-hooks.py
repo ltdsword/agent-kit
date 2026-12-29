@@ -46,6 +46,18 @@ def _questions_to_inbox(ws: Path, payload: dict) -> list[str]:
     if not isinstance(questions, list) or not questions:
         raise ValueError("AskUserQuestion did not provide any questions")
     scheduler = S.Scheduler(ws)
+    for item in questions:
+        if not isinstance(item, dict) or not isinstance(item.get("question"), str):
+            continue
+        question = item["question"].strip()
+        title = item.get("header")
+        if not isinstance(title, str) or not title.strip():
+            title = question.splitlines()[0][:80] if question else ""
+        match = scheduler.open_run_decision(f"{title}\n{question}")
+        if match:
+            run, did = match
+            raise S.SchedulerError(f"{did} is already open as a decision in run {run}: don't ask it again as a question. Wait with "
+                                   f"`scheduler.py decision wait --run {run} --id {did}`")
     decision_ids = []
     for item in questions:
         if not isinstance(item, dict):
@@ -89,6 +101,17 @@ def _pretool(ws: Path, event: dict) -> dict | None:
         return None
     try:
         ids = _questions_to_inbox(ws, event.get("tool_input") or {})
+    except S.SchedulerError as error:
+        if "is already open as a decision in run" not in str(error):
+            AC.log_action(ws, f"could not route AskUserQuestion: {error}")
+            return {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": "Could not route this question to Agent Hub. Use `agentctl ask` instead.",
+            }}
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": str(error),
+        }}
     except Exception as error:
         AC.log_action(ws, f"could not route AskUserQuestion: {error}")
         return {"hookSpecificOutput": {

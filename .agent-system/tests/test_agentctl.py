@@ -601,6 +601,8 @@ class AgentCtlTests(Base):
             for message in data[key]: hubschema.validate(definition, message)
         decisions = {d["decision_id"]: d for batch in data["decisions"] for d in batch["decisions"]}
         self.assertEqual((decisions["D1"]["agent"], decisions["D2"]["agent"]), ("worker-1", "orchestrator"))
+        self.assertIsNotNone(decisions["D1"]["expires_at"])
+        hubschema.validate("Decision", decisions["D1"])
         self.assertEqual(decisions["D1"]["options"][0]["consequence"], "preserves current behavior")
         self.assertEqual(decisions["D1"]["evidence"][0]["bad"], True)
         self.assertIsNotNone(decisions["D1"]["note"])
@@ -693,11 +695,15 @@ class AgentCtlTests(Base):
         output = StringIO()
         with redirect_stdout(output):
             code = AC.main(["ask", "--title", "Which?", "--question", "Choose.",
-                            "--option", "A=Keep", "--option", "B=Change", "--recommend", "A"],
+                            "--option", "A=Keep", "--option", "B=Change", "--recommend", "A",
+                            "--deadline", "2.5"],
                            workspace_root=self.ws)
         self.assertEqual(code, 0)
         self.assertIn("decision: D1", output.getvalue())
         self.assertIn("scheduler.py decision wait --run inbox --id D1", output.getvalue())
+        decision = self.s.store.load("inbox")["decisions"]["D1"]
+        self.assertEqual(S.expires_at(decision) - S._utc_datetime(decision["created_at"]),
+                         S._dt.timedelta(hours=2.5))
 
     def test_hub_sync_prunes_old_non_open_inbox_decisions(self):
         self.s = self.new_scheduler()

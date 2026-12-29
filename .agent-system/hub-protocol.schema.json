@@ -228,6 +228,8 @@
         "answer": {"anyOf": [{"$ref": "#/$defs/Answer"}, {"type": "null"}]},
         "consumed_by": {"type": ["string", "null"], "maxLength": 500},
         "opened_at": {"$ref": "#/$defs/Timestamp"},
+        "expires_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}],
+          "description": "When the user decision expires; an expired decision approves nothing."},
         "cancel_reason": {"type": ["string", "null"], "maxLength": 1000},
         "evidence": {"type": "array", "items": {"$ref": "#/$defs/Evidence"}, "maxItems": 20},
         "note": {"type": ["string", "null"], "maxLength": 1000},

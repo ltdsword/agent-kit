@@ -758,6 +758,7 @@ def make_decisions(runs: list[dict]) -> list[dict]:
         run_id = state.get("run_id")
         tasks = state.get("tasks") or {}
         for decision_id, item in sorted((state.get("decisions") or {}).items()):
+            expiry = S.expires_at(item)
             task_id = item.get("task")
             worker = (tasks.get(task_id) or {}).get("worker") if task_id else None
             agent = worker if isinstance(worker, str) and re.fullmatch(r"worker-[0-9]{1,2}", worker) else "orchestrator"
@@ -777,6 +778,7 @@ def make_decisions(runs: list[dict]) -> list[dict]:
                 "recommend": item.get("recommend"), "followup": _decision_followup(item.get("followup")),
                 "local_status": item.get("status", "PENDING"), "answer": answer,
                 "consumed_by": item.get("consumed_by"), "opened_at": item.get("created_at"),
+                "expires_at": expiry.isoformat(timespec="seconds") if expiry else None,
                 "cancel_reason": item.get("cancel_reason"),
                 "evidence": [{"code": evidence.get("code", ""), "note": evidence.get("note", ""),
                               "bad": bool(evidence.get("bad", False))}
@@ -1592,7 +1594,9 @@ def watch(ws: Path, interval=5, no_orchestrator=False, runner=subprocess.run, sl
         return bool(notice_retries or command_retries)
 
     def prune_inbox():
-        S.Scheduler(ws, cfg=cfg).prune_inbox_decisions()
+        scheduler = S.Scheduler(ws, cfg=cfg)
+        scheduler.expire_due_decisions()
+        scheduler.prune_inbox_decisions()
 
     log_action(ws, "connector started")
 
@@ -1874,6 +1878,8 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("--option", action="append", required=True)
     ask.add_argument("--recommend", required=True)
     ask.add_argument("--note")
+    ask.add_argument("--deadline", type=float,
+                     help="deadline in hours (default: 24; maximum: 24)")
     publish = sub.add_parser("publish", help="publish a workspace document to Agent Hub")
     publish.add_argument("path")
     publish.add_argument("--run")
@@ -1906,6 +1912,8 @@ def main(argv=None, workspace_root: Path | None = None, runner=subprocess.run, s
             forwarded.extend(("--recommend", args.recommend))
             if args.note:
                 forwarded.extend(("--note", args.note))
+            if args.deadline is not None:
+                forwarded.extend(("--deadline", str(args.deadline)))
             return S.main(forwarded)
         if args.command == "publish":
             entry = publish_document(ws, args.path, args.run, args.title)

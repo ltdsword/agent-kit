@@ -17,6 +17,7 @@ import fcntl
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -52,6 +53,7 @@ WORKER_STATES = ("IDLE", "BUSY", "BLOCKED", "BROKEN")
 RUN_STATES = ("RUNNING", "DONE", "BLOCKED", "FAILED")
 INBOX_RUN_ID = "inbox"
 INBOX_DECISION_LIMIT = 100
+MAX_DEADLINE_HOURS = 24
 
 # Safe transition table. Anything not listed is rejected.
 TASK_TRANSITIONS = {
@@ -128,6 +130,33 @@ class DirtySlot(SchedulerError):
 
 def now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _utc_datetime(value) -> _dt.datetime | None:
+    try:
+        parsed = value if isinstance(value, _dt.datetime) else _dt.datetime.fromisoformat(
+            str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_dt.timezone.utc)
+    return parsed.astimezone(_dt.timezone.utc)
+
+
+def expires_at(decision: dict) -> _dt.datetime | None:
+    expiry = _utc_datetime(decision.get("expires_at"))
+    if expiry is not None:
+        return expiry
+    created = _utc_datetime(decision.get("created_at"))
+    return created + _dt.timedelta(hours=MAX_DEADLINE_HOURS) if created is not None else None
+
+
+def is_expired(decision: dict, at=None) -> bool:
+    if decision.get("status") != "PENDING":
+        return False
+    expiry = expires_at(decision)
+    current = _utc_datetime(at) if at is not None else _dt.datetime.now(_dt.timezone.utc)
+    return expiry is not None and current is not None and expiry <= current
 
 
 def dispatch_time() -> str:
@@ -2516,7 +2545,8 @@ class Scheduler:
         local_alert(self.project_root, self.cfg, title, title)
         return result
 
-    def finish_ask(self, run_id: str, recommend: str | None = None) -> dict:
+    def finish_ask(self, run_id: str, recommend: str | None = None,
+                   deadline_hours: float | None = None) -> dict:
         """Open the user's merge decision: A merge+push / B merge only / C don't merge, then the branch."""
         state = self.store.load(run_id)
         if state["status"] != "DONE" or not state.get("report"):
@@ -2537,7 +2567,7 @@ class Scheduler:
                     "never with force. C leaves everything on the integration branch.")
         return self.decision_ask(run_id, "finish", f"Merge run {run_id}?", question,
                                  ["A=Merge and push", "B=Merge locally only, no push", "C=Don't merge"],
-                                 None, recommend, followup=followup)
+                                 None, recommend, followup=followup, deadline_hours=deadline_hours)
 
     def _branch_checkouts(self) -> dict[str, Path]:
         out, wt = {}, None
@@ -2660,8 +2690,13 @@ class Scheduler:
                      task: str | None = None, recommend: str | None = None, followup: dict | None = None,
                      evidence: list[str] | None = None, note: str | None = None,
                      approval_command: str | None = None, approval_cwd: str | None = None,
-                     approval_why: list[str] | None = None) -> dict:
+                     approval_why: list[str] | None = None,
+                     deadline_hours: float | None = None) -> dict:
         """Open a decision for the USER. Opus asks in chat and records only the user's own reply."""
+        self.expire_due_decisions()
+        deadline_hours = MAX_DEADLINE_HOURS if deadline_hours is None else deadline_hours
+        if not math.isfinite(deadline_hours) or deadline_hours <= 0 or deadline_hours > MAX_DEADLINE_HOURS:
+            raise SchedulerError("--deadline must be more than 0 and at most 24 hours")
         if kind not in DECISION_KINDS:
             raise SchedulerError(f"kind must be one of {DECISION_KINDS}")
         parsed = []
@@ -2697,9 +2732,14 @@ class Scheduler:
             previous = [int(match.group(1)) for decision_id in decisions
                         if (match := re.fullmatch(r"D([0-9]+)", decision_id))]
             did = f"D{max(previous, default=0) + 1}"
+            created_at = now()
+            created = _utc_datetime(created_at)
+            expiry = created + _dt.timedelta(hours=deadline_hours)
+            expires = expiry.isoformat(timespec="seconds")
             d = {"id": did, "kind": kind, "task": task, "title": title, "question": question,
                  "options": parsed, "recommend": recommend, "evidence": parsed_evidence,
-                 "note": note, "approval": approval, "status": "PENDING", "created_at": now(),
+                 "note": note, "approval": approval, "status": "PENDING", "created_at": created_at,
+                 "expires_at": expires,
                  "answer": None, "consumed_by": None, "followup": followup}
             decisions[did] = d
             path = self._write_decision_file(run_id, d)
@@ -2738,7 +2778,8 @@ class Scheduler:
             next_text = ("ask the user in chat and end your turn;\n\n" + decision_text
                          + "when they reply, record their exact words with `decision record --run "
                          f"{run_id} --id {did} --choice <KEY> --quote \"...\"`")
-        return {"decision": did, "status": "PENDING", "file": self.rel(path), "hub": "online" if hub_online else "offline",
+        return {"decision": did, "status": "PENDING", "expires_at": expires,
+                "file": self.rel(path), "hub": "online" if hub_online else "offline",
                 "next": next_text}
 
     def ensure_inbox(self) -> dict:
@@ -2760,14 +2801,69 @@ class Scheduler:
             return state
 
     def inbox_ask(self, title: str, question: str, options: list[str], recommend: str,
-                  note: str | None = None) -> dict:
+                  note: str | None = None, deadline_hours: float | None = None) -> dict:
+        match = self.open_run_decision(f"{title}\n{question}")
+        if match:
+            run, did = match
+            raise SchedulerError(f"{did} is already open as a decision in run {run}: don't ask it again as a question. Wait with "
+                                 f"`scheduler.py decision wait --run {run} --id {did}`")
         self.ensure_inbox()
         result = self.decision_ask(INBOX_RUN_ID, "question", title, question, options,
-                                   recommend=recommend, note=note)
+                                   recommend=recommend, note=note, deadline_hours=deadline_hours)
         self.prune_inbox_decisions()
         result.pop("next", None)
         result["wait_command"] = f"scheduler.py decision wait --run {INBOX_RUN_ID} --id {result['decision']}"
         return result
+
+    def open_run_decision(self, text: str) -> tuple[str, str] | None:
+        """Find the first open, unexpired run decision named as a whole word in text."""
+        ids = set(re.findall(r"\bD[0-9]+\b", text))
+        if not ids:
+            return None
+        for state in self.store.list_runs():
+            run_id = state.get("run_id")
+            if run_id == INBOX_RUN_ID:
+                continue
+            for did, decision in (state.get("decisions") or {}).items():
+                if did in ids and decision.get("status") == "PENDING" and not is_expired(decision):
+                    return run_id, did
+        return None
+
+    def _expire(self, state: dict, decision: dict) -> None:
+        expiry = expires_at(decision)
+        if expiry is None:
+            return
+        did = decision["id"]
+        decision.update(status="CANCELLED", expired=True,
+                        cancel_reason=f"Expired: no answer by {expiry.isoformat(timespec='seconds')}",
+                        cancelled_at=now())
+        self._write_decision_file(state["run_id"], decision)
+        log_event(state, "decision_expired", id=did)
+
+    def expire_due_decisions(self) -> int:
+        """Cancel pending decisions whose deadline passed, isolating unreadable runs."""
+        expired_count = 0
+
+        class _NoDueDecisions(Exception):
+            pass
+
+        for snapshot in self.store.list_runs():
+            try:
+                run_id = snapshot.get("run_id")
+                if not run_id or not any(is_expired(d) for d in (snapshot.get("decisions") or {}).values()):
+                    continue
+                with self.txn(run_id) as state:
+                    due = [d for d in (state.get("decisions") or {}).values() if is_expired(d)]
+                    if not due:
+                        raise _NoDueDecisions
+                    for decision in due:
+                        self._expire(state, decision)
+                expired_count += len(due)
+            except _NoDueDecisions:
+                continue
+            except Exception:
+                continue
+        return expired_count
 
     def prune_inbox_decisions(self) -> int:
         """Keep the latest 100 inbox decisions plus every still-open decision."""
@@ -2845,45 +2941,60 @@ class Scheduler:
 
         `followup`/`value` answer the decision's second question (e.g. the branch to merge into)
         when the first choice needs it; an option with "input" takes the given `value`."""
-        if not quote.strip():
-            raise SchedulerError("record the user's own words: --quote \"<their reply, verbatim>\". "
-                                 "No reply from the user means no answer: ask them and wait.")
+        expired_at = None
+        expired_decision = False
         with self.txn(run_id) as state:
             d = self._decision(state, did)
-            if d["status"] != "PENDING":
-                raise SchedulerError(f"{did} is {d['status']}, not PENDING")
-            opt = next((o for o in d["options"] if o["key"].lower() == choice.lower()), None)
-            # A question also accepts a typed reply as its answer (the reply text is the quote).
-            if not opt and choice.lower() == REPLY_CHOICE and d.get("kind") == "question":
-                opt = {"key": REPLY_CHOICE, "label": "Replied in text"}
-            if not opt:
-                raise SchedulerError(f"{choice!r} is not an option of {did}: {[o['key'] for o in d['options']]}")
-            fu_answer = None
-            fu = d.get("followup")
-            if fu and opt["key"] in fu["when"]:
-                fo = next((o for o in fu["options"] if o["key"].lower() == (followup or "").lower()), None)
-                if not fo:
-                    raise SchedulerError(f"{did} = {opt['key']} needs an answer to: {fu['question']} "
-                                         f"(options {[o['key'] for o in fu['options']]})")
-                val = (value or "").strip() if fo.get("input") else fo["value"]
-                if not val:
-                    raise SchedulerError(f"{fo['label']}: type a value")
-                if fu.get("validate") == "branch":
-                    self._check_branch_name(val, state)
-                fu_answer = {"choice": fo["key"], "label": fo["label"], "value": val}
-            d["status"] = "ANSWERED"
-            d["answer"] = {"choice": opt["key"], "label": opt["label"], "note": note, "channel": channel,
-                           "by": by or os.environ.get("USER", "user"), "at": now(), "quote": quote.strip(),
-                           **({"followup": fu_answer} if fu_answer else {})}
-            self._write_decision_file(run_id, d)
-            if d["task"]:
-                self._append_task_file(state["tasks"][d["task"]], f"Decision {did} answered by the user", [
-                    f"- Choice: **{opt['key']}**: {opt['label']}",
-                    *([f"- {fu['question']} `{fu_answer['value']}`"] if fu_answer else []),
-                    f"- User's words ({channel}): \"{quote.strip()}\"", *([f"- Note: {note}"] if note else [])])
-            log_event(state, "decision_answered", id=did, choice=opt["key"], channel=channel)
-            return {"decision": did, "status": "ANSWERED", "choice": opt["key"], "label": opt["label"],
-                    **({"followup": fu_answer} if fu_answer else {})}
+            if is_expired(d):
+                expiry = expires_at(d)
+                expired_at = expiry.isoformat(timespec="seconds")
+                expired_decision = True
+                self._expire(state, d)
+            elif d.get("expired"):
+                expired_at = expires_at(d)
+                expired_at = expired_at.isoformat(timespec="seconds") if expired_at else d.get("cancelled_at")
+                expired_decision = True
+            else:
+                if not quote.strip():
+                    raise SchedulerError("record the user's own words: --quote \"<their reply, verbatim>\". "
+                                         "No reply from the user means no answer: ask them and wait.")
+                if d["status"] != "PENDING":
+                    raise SchedulerError(f"{did} is {d['status']}, not PENDING")
+                opt = next((o for o in d["options"] if o["key"].lower() == choice.lower()), None)
+                # A question also accepts a typed reply as its answer (the reply text is the quote).
+                if not opt and choice.lower() == REPLY_CHOICE and d.get("kind") == "question":
+                    opt = {"key": REPLY_CHOICE, "label": "Replied in text"}
+                if not opt:
+                    raise SchedulerError(f"{choice!r} is not an option of {did}: {[o['key'] for o in d['options']]}")
+                fu_answer = None
+                fu = d.get("followup")
+                if fu and opt["key"] in fu["when"]:
+                    fo = next((o for o in fu["options"] if o["key"].lower() == (followup or "").lower()), None)
+                    if not fo:
+                        raise SchedulerError(f"{did} = {opt['key']} needs an answer to: {fu['question']} "
+                                             f"(options {[o['key'] for o in fu['options']]})")
+                    val = (value or "").strip() if fo.get("input") else fo["value"]
+                    if not val:
+                        raise SchedulerError(f"{fo['label']}: type a value")
+                    if fu.get("validate") == "branch":
+                        self._check_branch_name(val, state)
+                    fu_answer = {"choice": fo["key"], "label": fo["label"], "value": val}
+                d["status"] = "ANSWERED"
+                d["answer"] = {"choice": opt["key"], "label": opt["label"], "note": note, "channel": channel,
+                               "by": by or os.environ.get("USER", "user"), "at": now(), "quote": quote.strip(),
+                               **({"followup": fu_answer} if fu_answer else {})}
+                self._write_decision_file(run_id, d)
+                if d["task"]:
+                    self._append_task_file(state["tasks"][d["task"]], f"Decision {did} answered by the user", [
+                        f"- Choice: **{opt['key']}**: {opt['label']}",
+                        *([f"- {fu['question']} `{fu_answer['value']}`"] if fu_answer else []),
+                        f"- User's words ({channel}): \"{quote.strip()}\"", *([f"- Note: {note}"] if note else [])])
+                log_event(state, "decision_answered", id=did, choice=opt["key"], channel=channel)
+                return {"decision": did, "status": "ANSWERED", "choice": opt["key"], "label": opt["label"],
+                        **({"followup": fu_answer} if fu_answer else {})}
+        if expired_decision:
+            expired_at = expired_at or "unknown"
+            raise SchedulerError(f"{did} expired at {expired_at}; nothing was approved. Open a new decision if it is still needed")
 
     def _check_branch_name(self, name: str, state: dict) -> None:
         if git(self.project_root, "check-ref-format", "--branch", name, check=False).returncode != 0:
@@ -2907,6 +3018,12 @@ class Scheduler:
         deadline = clock() + timeout_s
         while True:
             d = self._decision(self.store.load(run_id), did)
+            expired = d.get("expired") or is_expired(d)
+            if expired:
+                if clock() >= deadline:
+                    return {"decision": did, "status": "EXPIRED", "result": "timeout"}
+                sleep(interval_s)
+                continue
             if d["status"] != "PENDING":
                 return {"decision": did, "status": d["status"], "answer": d.get("answer")}
             if clock() >= deadline:
@@ -2926,6 +3043,7 @@ class Scheduler:
         return {"decision": did, "status": "DECIDED_BY_OPUS"}
 
     def decision_list(self, run_id: str | None = None, pending_only: bool = True) -> list[dict]:
+        self.expire_due_decisions()
         runs = [self.store.load(run_id)] if run_id else self.store.list_runs()
         out = []
         for st in runs:
@@ -2945,7 +3063,12 @@ class Scheduler:
         path.parent.mkdir(parents=True, exist_ok=True)
         lines = [f"# {d['id']} ({d['kind']}): {d['title']}", "",
                  f"- Run: {run_id}" + (f" / task {d['task']}" if d["task"] else ""),
-                 f"- Status: {d['status']}", f"- Opened: {d['created_at']}", "", d["question"], ""]
+                 f"- Status: {d['status']}", f"- Opened: {d['created_at']}"]
+        if d.get("expires_at"):
+            lines.append(f"- Deadline: {d['expires_at']}")
+        if d.get("cancel_reason"):
+            lines.append(f"- Cancelled: {d['cancel_reason']}")
+        lines += ["", d["question"], ""]
         for option in d["options"]:
             line = f"- `{option['key']}`: {option['label']}"
             if option["key"] == d["recommend"]:
@@ -3461,6 +3584,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="KEY=label [:: consequence] (repeat)")
     ask.add_argument("--recommend", required=True, help="recommended option key")
     ask.add_argument("--note", help="why the option is recommended")
+    ask.add_argument("--deadline", type=float,
+                     help="deadline in hours (default: 24; maximum: 24)")
 
     res = sub.add_parser("research", help="research-round budget and architecture-readiness gate")
     rr = res.add_subparsers(dest="action", required=True)
@@ -3506,6 +3631,8 @@ def build_parser() -> argparse.ArgumentParser:
     da.add_argument("--option", action="append", default=[], required=True,
                     help="KEY=label [:: consequence] (repeat)")
     da.add_argument("--recommend", help="option key Opus recommends")
+    da.add_argument("--deadline", type=float,
+                    help="deadline in hours (default: 24; maximum: 24)")
     da.add_argument("--evidence", action="append", default=[], help="code :: note; prefix code with ! for bad evidence (repeat)")
     da.add_argument("--note", help="why Opus recommends its option")
     da.add_argument("--approval-command", help="command requested by a worker")
@@ -3594,6 +3721,8 @@ def build_parser() -> argparse.ArgumentParser:
     fa.add_argument("--run", required=True)
     # Required: the user should always see which option Opus recommends (chat and hub).
     fa.add_argument("--recommend", choices=["A", "B", "C"], required=True)
+    fa.add_argument("--deadline", type=float,
+                    help="deadline in hours (default: 24; maximum: 24)")
     fp = fis.add_parser("apply", help="carry out the user's answered finish decision")
     fp.add_argument("--run", required=True)
     fp.add_argument("--decision", required=True)
@@ -3621,7 +3750,7 @@ def _decision_cli(s: "Scheduler", a) -> dict:
         return s.decision_ask(a.run, a.kind, a.title, a.question, a.option, a.task, a.recommend,
                               evidence=a.evidence, note=a.note,
                               approval_command=a.approval_command, approval_cwd=a.approval_cwd,
-                              approval_why=a.approval_why)
+                              approval_why=a.approval_why, deadline_hours=a.deadline)
     if a.action == "wait":
         return s.decision_wait(a.run, a.id, a.timeout)
     if a.action == "cancel":
@@ -3651,7 +3780,7 @@ def main(argv=None) -> int:
         if a.cmd == "pool":
             out = s.pool_init() if a.action == "init" else {"workers": resolve_worker_settings(s.cfg)}
         elif a.cmd == "ask":
-            out = s.inbox_ask(a.title, a.question, a.option, a.recommend, a.note)
+            out = s.inbox_ask(a.title, a.question, a.option, a.recommend, a.note, a.deadline)
         elif a.cmd == "run":
             if a.action == "create":
                 data = json.loads(a.tasks.read_text())
@@ -3722,7 +3851,7 @@ def main(argv=None) -> int:
         elif a.cmd == "report":
             out = s.report(a.run, a.summary.read_text() if a.summary else "")
         elif a.cmd == "finish":
-            out = s.finish_ask(a.run, a.recommend) if a.action == "ask" else s.finish_apply(a.run, a.decision)
+            out = s.finish_ask(a.run, a.recommend, a.deadline) if a.action == "ask" else s.finish_apply(a.run, a.decision)
         elif a.cmd == "resume":
             out = s.resume(a.run)
         elif a.cmd == "worker-release":

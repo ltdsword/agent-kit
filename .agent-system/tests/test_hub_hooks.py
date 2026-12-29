@@ -43,6 +43,9 @@ class HubHookTests(unittest.TestCase):
             def __init__(self, workspace):
                 self.workspace = workspace
 
+            def open_run_decision(self, text):
+                return None
+
             def inbox_ask(self, title, question, options, recommend):
                 asks.append((title, question, options, recommend))
                 return {"decision": f"D{len(asks)}"}
@@ -63,6 +66,38 @@ class HubHookTests(unittest.TestCase):
         self.assertEqual(asks[0], ("Choice one", "Keep or change?",
                                    ["A=Keep :: preserve current behavior", "B=Change :: update behavior"], "B"))
         self.assertEqual(asks[1][3], "A")
+
+    def test_pretool_preflights_all_questions_for_open_run_decisions(self):
+        asks = []
+
+        class FakeScheduler:
+            def __init__(self, workspace):
+                self.workspace = workspace
+
+            def open_run_decision(self, text):
+                return ("run-1", "D9") if "D9" in text else None
+
+            def inbox_ask(self, title, question, options, recommend):
+                asks.append((title, question))
+                return {"decision": f"D{len(asks)}"}
+
+        payload = {"questions": [
+            {"header": "Ordinary", "question": "Keep this?", "options": ["Yes", "No"]},
+            {"header": "D9", "question": "Approve D9?", "options": ["Yes", "No"]},
+        ]}
+        with mock.patch.object(HOOKS.S, "Scheduler", FakeScheduler):
+            result = HOOKS.handle_event(self.event("PreToolUse", "AskUserQuestion", payload))
+        output = result["hookSpecificOutput"]
+        self.assertEqual(output["permissionDecision"], "deny")
+        self.assertIn("D9 is already open as a decision in run run-1", output["permissionDecisionReason"])
+        self.assertIn("scheduler.py decision wait --run run-1 --id D9", output["permissionDecisionReason"])
+        self.assertEqual(asks, [])
+
+        with mock.patch.object(HOOKS.S, "Scheduler", FakeScheduler):
+            result = HOOKS.handle_event(self.event("PreToolUse", "AskUserQuestion", {
+                "questions": [{"header": "Ordinary", "question": "Keep this?", "options": ["Yes", "No"]}]}))
+        self.assertEqual(asks, [("Ordinary", "Keep this?")])
+        self.assertIn("Question(s) sent to Agent Hub", result["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_posttool_publishes_markdown_under_plans_or_docs(self):
         document = self.ws / "plans" / "example" / "plan.md"
