@@ -385,7 +385,7 @@ agent-kit --help
 | `agent-kit config --show` / `--list` | Show the workspace's current roles / every known model |
 | `agent-kit start` | Open the workspace in the Herdr app and launch the orchestrator with its program, model and effort; legacy Herdr attaches as before |
 | `agent-kit continue [--session=ID] [--force]` | Restart the orchestrator with the current config in the workspace's last active chat |
-| `agent-kit hub enable` / `hub disable` | Show / hide the workspace on the Agent Hub website (needs `agent-kit hub-login` on this computer once). `create` and `update` already enable a never-enabled workspace when the computer is logged in; a `disable` is kept |
+| `agent-kit hub enable` / `hub disable` | Show / hide the workspace on the Agent Hub website (needs `agent-kit hub-login` on this computer once); see the [Agent Hub guide](docs/agent-hub.md). `create` and `update` already enable a never-enabled workspace when the computer is logged in; a `disable` is kept |
 | `agent-kit <target-repo>` | Legacy: install the kit **inside** a repo you own (also edits its `.gitignore`) |
 | `agent-kit --version` (or `-V`) | Show the kit's version and where it comes from; inside a workspace (or with `--folder=<repo>`) also the version that workspace was last created/updated with, and whether it needs `agent-kit update` |
 
@@ -648,7 +648,7 @@ as a known issue in the final report before you answer the merge question.
 | `S integrate --run R` | Cherry-pick PASSED tasks in DAG order onto the integration branch, with a post-merge check after each |
 | `S verify --run R` | Full `verify.sh` on the integration worktree; the run becomes DONE only on pass |
 | `S report --run R [--summary FILE]` | DONE run: write `final-report.md` (Claude's summary on top, tasks, commits, files, gate, risks, decisions) and `final.diff` (the whole run as one diff) |
-| `S finish ask --run R [--recommend A\|B\|C]` | Open your merge decision: A merge and push / B merge locally / C don't merge, then the branch (this branch or one you type) |
+| `S finish ask --run R --recommend A\|B\|C [--deadline HOURS]` | Open your merge decision: A merge and push / B merge locally / C don't merge, then the branch (this branch or one you type) |
 | `S finish apply --run R --decision D<n>` | Carry out your answer: fast-forward (merging a moved branch in and re-gating first), push for A, then clean up worktrees and `agent/*` branches |
 | `S resume --run R` | After an interruption: reconcile state and print the next actions (never relaunches by itself) |
 | `S cleanup --run R [--remove-worktrees]` | Close the Herdr spaces this run created; remove clean worktrees |
@@ -657,12 +657,15 @@ as a known issue in the final report before you answer the merge question.
 
 | Command | Who | What it does |
 |---|---|---|
-| `S decision ask --run R --kind KIND [--task T] --title ".." --question ".." --option A=".." --option B=".." [--recommend A]` | Claude | Open a decision for you. Kinds: `blocker`, `repair`, `scope_exception`, `abandon`, `worker_approval`, `question` |
+| `S ask --title ".." --question ".." --option A=".." --option B=".." --recommend A [--deadline HOURS]` | Claude | Open a small question outside a run in the Hub inbox (`Q<n>` on the website) |
+| `S decision ask --run R --kind KIND [--task T] --title ".." --question ".." --option A=".." --option B=".." [--recommend A] [--deadline HOURS]` | Claude | Open a decision for you (`D<n>`). Deadline defaults to 24 hours, has a 24 hour maximum, and can be shorter. Kinds: `blocker`, `repair`, `scope_exception`, `abandon`, `worker_approval`, `question` |
 | `S decision record --run R --id D<n> --choice K --quote "<your reply>" [--followup K [--value TEXT]] [--note ..]` | Claude | Record the answer you gave in chat, with your exact words (`--followup`/`--value` for the second question, e.g. the branch) |
-| `S decision wait --run R --id D<n> [--timeout SEC]` | Claude | Block until a decision is answered (rarely needed: Claude simply stops and waits for your reply) |
+| `S decision wait --run R --id D<n> [--timeout SEC]` | Claude | Run in the background while the orchestrator continues; wait for a Hub answer |
 | `S decision routine --run R --kind KIND [--task T] --action ".." --reason ".."` | Claude | Record a routine call Claude made itself (e.g. approving a worker's in-worktree command) |
 | `S decision list [--run R] [--all]` | anyone | Show pending (or all) decisions |
 | `S decision cancel --run R --id D<n> --reason ".."` | Claude | Withdraw a decision that is no longer needed |
+
+`--deadline HOURS` is available for `ask`, `decision ask`, and `finish ask`. It defaults to 24 hours and cannot exceed 24 hours; choose a shorter deadline when needed.
 
 ### Task states
 
@@ -759,7 +762,7 @@ agent-kit update --folder=~/Code/myrepo              # roll it out to each works
 | `scripts/doctor.sh`, `verify.sh` | Health check, quality gate |
 | `templates/` | The orchestrator rules (`ORCHESTRATOR.section.md`, written into `CLAUDE.md` and `AGENTS.md`) and Claude deny rules |
 | `tests/test_scheduler.py` | Scheduler, workspace mode and installer tests |
-| `docs/` | Workspace rule; Agent Hub plan (planned, not built) |
+| `docs/` | Workspace rule; Agent Hub user guide, API reference, and original design |
 | `../.claude/agents/scout.md` | The Sonnet scout definition |
 
 ### Releasing (apt package)
@@ -830,13 +833,14 @@ Free GitHub Pages needs a public repository.
 
 ## 12. More documentation
 
+The [Agent Hub guide](docs/agent-hub.md) covers setup, questions, decisions, deadlines, phone actions, and troubleshooting.
+
 Inside `.agent-system/` (copied into every workspace):
 
 - `GUIDE.md`: step-by-step walkthrough (Herdr basics, setup, first task, adopting results).
 - `README.md`: scheduler file and command reference.
 - `docs/WORKSPACE-SETUP.md`: the workspace rule (why the tooling lives outside the repo) and setup.
-- `docs/DECISION-HUB-PLAN.md`: the Agent Hub, planned (not built): a web dashboard for running
-  workspaces, multiple-choice decisions, prompts, job reports and history, with a local backend.
+- `docs/DECISION-HUB-PLAN.md`: the original design for the Agent Hub website, decisions, prompts, reports, and local backend.
 - `prompts/review-checklist.md`, `prompts/task-packet.md`: how tasks are written and reviewed.
 
 ---

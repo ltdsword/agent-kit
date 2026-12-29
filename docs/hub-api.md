@@ -115,8 +115,9 @@ Connector routes are local to the backend and are never exposed through the prox
 | `reply` | Records no scheduler answer | `[hub] reply to D3 from alice: "<text>"` |
 | `prompt` | Records no scheduler answer | `[hub] <text>` |
 
-Delivery uses `herdr agent prompt <orchestrator> <text>` only when the orchestrator is idle. A busy
-or blocked agent is acknowledged as `HELD` while the connector retries after delays of 1, 2, 4, 8,
+Delivery uses `herdr agent prompt <orchestrator> <text>` when the orchestrator is idle or done. In the
+Herdr app, a working orchestrator also receives it, through `hc send`. An agent that is blocked, not
+live, or working on another Herdr backend is acknowledged as `HELD` while the connector retries after delays of 1, 2, 4, 8,
 16, 16, 16 and 16 seconds; after those eight retries it retries every 32 seconds until 10 minutes
 from the first attempt. An undelivered `prompt` or `reply` is then acknowledged as `FAILED` with
 reason `Opus stayed busy for 10 minutes; not delivered`; `HELD` is non-final and `FAILED` is final.
@@ -124,12 +125,17 @@ Answer notices use the same retry schedule, but the answer itself remains delive
 notice is logged and dropped after 10 minutes. Delivered commands are appended to local
 `.orchestrator/hub-log.jsonl` with their username and body for recovery.
 
+Decision expiry sends no command or notice to the orchestrator.
+
 ## 5. Decision status in the hub (`HubDecision.hub_status`)
+
+The `expires_at` field on a `Decision` is optional.
 
 The backend derives status from the synced decision and its latest answer or reply command:
 
 | Condition | `hub_status` |
 |---|---|
+| Pending, `expires_at` is in the past, and no answer is in flight | `CANCELLED` (reason `Expired: ...`) |
 | `local_status = DECIDED_BY_OPUS` | `ROUTINE` |
 | `local_status = CANCELLED` | `CANCELLED` (`cancel_reason`) |
 | `local_status = ANSWERED` and `consumed_by` is set | `APPLIED` |

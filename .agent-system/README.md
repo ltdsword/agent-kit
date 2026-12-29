@@ -44,7 +44,7 @@ User request -> orchestrator: configured program + model (default Claude Code, O
 | `scripts/install.sh` | `agent-kit create/update/config/start`: create a workspace with one or more linked repos, refresh it, configure models/repos, or start it (`docs/WORKSPACE-SETUP.md` section 4). `agent-kit <repo>`: legacy in-repo install. `agent-kit --version`: kit version (and the workspace's, in `.agent-system/VERSION`) |
 | `docs/WORKSPACE-SETUP.md` | Rule for work projects: tooling in `<repo>.workspace/`, repo via symlink (workspace mode) |
 | `docs/SKILLS.md` | Optional engineering skills per role (scout research, Opus architecture, Codex worker discipline): inventory, install, update, removal |
-| `docs/DECISION-HUB-PLAN.md` | Agent Hub plan (planned, not built): web dashboard, decisions, prompts and reports per workspace, local backend |
+| `docs/DECISION-HUB-PLAN.md` | Original Agent Hub design: web dashboard, decisions, prompts and reports per workspace, local backend |
 | `templates/claude-settings.json` | Deny rules: Claude can't edit run state or decision files directly |
 | `tests/test_scheduler.py` | Offline tests (real git in temp dirs, fake Herdr, no model calls) |
 | `../.claude/agents/scout.md` | Sonnet scout definition |
@@ -92,6 +92,7 @@ Prefix every command with `python3 .agent-system/scheduler.py`. Add `--json` bef
 | `agent-kit hub enable\|disable [--folder=<repo>]` | Show or hide a workspace on the hub website. `enable` needs `hub-login` on this computer; it starts the backend if needed, enables the connector and connects now if the orchestrator is live. `disable` stops the connector; the choice survives `agent-kit update`. `create`/`update` enable a never-enabled workspace on a logged-in computer by themselves (`--no-hub` skips it), and doctor warns when one is missing |
 | `agent-kit hub autostart on\|off\|status` | Install, remove, or inspect the systemd user service for Agent Hub |
 | `agent-kit proxy-setup [--rotate-admin-key] [--origins ...]` | Provision the shared Agent Hub proxy |
+| `ask --title .. --question .. --option 'A=label' --option 'B=label' --recommend A [--deadline HOURS]` | Open a question in the inbox, outside a run; `--deadline` defaults to 24 hours and cannot exceed 24 hours |
 | `pool init` / `pool show` | Create the worktree root, show slot paths/state; show per-slot model resolution |
 | `run create --run ID --tasks FILE [--base REF] [--request-id ID]` | Validate run title/goal and task DAG (1..`max_tasks_per_request`), create `agent/integration-ID` worktree |
 | `run status --run ID` / `run list` / `run close --run ID --status BLOCKED\|FAILED --reason ...` | Inspect or close runs |
@@ -101,8 +102,8 @@ Prefix every command with `python3 .agent-system/scheduler.py`. Add `--json` bef
 | `research readiness --run ID --status READY\|NOT_READY --preserve .. --contracts .. --interactions .. --testing .. --assumptions .. [--missing ..]` | Record the gate after each round |
 | `dispatch-ready --run ID [--launch herdr\|none] [--dry-run]` | Lease READY tasks to IDLE slots, create branches, start Codex in the selected Herdr backend |
 | `relaunch --run ID --task T` | Restart a lost session for a RUNNING task (same worktree) |
-| `decision ask --run ID --kind K [--task T] --title .. --question .. --option 'A=label :: consequence' --option 'B=label :: consequence' [--evidence 'code :: note'] [--note ..]` | Opus asks the user with evidence and consequences; worker approvals also accept `--approval-command`, `--approval-cwd`, `--approval-why` |
-| `decision wait --run ID --id D1` / `decision list [--all]` / `decision cancel` | Wait for / list / withdraw decisions |
+| `decision ask --run ID --kind K [--task T] --title .. --question .. --option 'A=label :: consequence' --option 'B=label :: consequence' [--deadline HOURS] [--evidence 'code :: note'] [--note ..]` | Opus asks the user with evidence and consequences; deadline defaults to 24 hours and cannot exceed 24 hours; worker approvals also accept `--approval-command`, `--approval-cwd`, `--approval-why` |
+| `decision wait --run ID --id D1` / `decision list [--all]` / `decision cancel` | Run `decision wait` in the background for Hub answers; list or withdraw decisions |
 | `decision record --run ID --id D<n> --choice K --quote "<user's reply>" [--followup K --value V]` | Record the user's answer (clicked or typed) with their exact words |
 | `decision routine --run ID --kind K [--task T] --action ".." --reason ".."` | Record a routine call Opus made itself, e.g. approving a worker's in-worktree command |
 | `wait --run ID [--task T] [--timeout 540]` | Block until a worker writes its report or shows an approval prompt; exit 3 on timeout |
@@ -116,7 +117,7 @@ Prefix every command with `python3 .agent-system/scheduler.py`. Add `--json` bef
 | `integrate --run ID` | Cherry-pick PASSED tasks in DAG order; post-merge check; MERGED; unlock dependents |
 | `verify --run ID` | Full `verify.sh` on the integration worktree; run becomes DONE only on pass |
 | `report --run ID [--summary FILE]` | DONE run: `final-report.md` + `final.diff` (the whole run as one diff) for the user |
-| `finish ask --run ID [--recommend A\|B\|C]` | User decision: A merge+push / B merge locally / C don't, then the branch (this one or typed) |
+| `finish ask --run ID --recommend A\|B\|C [--deadline HOURS]` | User decision: A merge+push / B merge locally / C don't, then the branch (this one or typed); deadline defaults to 24 hours and cannot exceed 24 hours |
 | `finish apply --run ID --decision D<n>` | Carry it out: fast-forward (moved branch merged in + re-gated), push if A (never force), cleanup |
 | `resume --run ID` | Reconcile after interruption; prints next actions; never relaunches by itself |
 | `worker-release --run ID --worker W` | Return an inspected, clean BLOCKED/BROKEN slot to IDLE |

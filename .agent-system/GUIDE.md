@@ -335,6 +335,7 @@ mode, commit the kit before the first run, since worktrees are created from a co
 | Worker finished but Opus says `ambiguous` | Report and git disagree; Opus will ask the worker to fix or inspect it |
 | Slot shows `BLOCKED` (dirty worktree) | Look in `worktrees/worker-N` in the workspace; keep/commit what matters; `worker-release` |
 | A run got stuck | `run status` / `resume`; close it with `run close --status BLOCKED --reason ...` |
+| A Hub decision expired | Its deadline passed without an answer; ask Opus in chat or by Hub prompt to open a new decision |
 | Scout not available | Restart Claude once (new `.claude/agents/` directory) |
 
 More detail: [README.md](README.md#troubleshooting).
