@@ -5,3 +5,4 @@ worktrees/
 
 # local wrangler test runs (logs only)
 .wrangler-home/
+/.claude/skills/zalo-game-team/
