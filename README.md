@@ -9,12 +9,12 @@ into which branch; the kit then does it. All AI tooling lives in a separate **wo
 to the repo, so the repo only ever sees the code changes you approve.
 
 ```text
-You ──request──> orchestrator: any program + model you choose (default Claude Code, Opus 5.5): plans, reviews, integrates
+You ──request──> orchestrator: any program + model you choose (default Claude Code, Opus 5.6): plans, reviews, integrates
                    ├─ research: Opus itself, read-only (max 3 research rounds per request); optional scout subagent (default Sonnet 5.5) for very large or parallel research
                    ▼
                  1-3 tasks ──> scheduler.py (leases, state machine, durable JSON)
                    ├─ worker-1 ┐
-                   ├─ worker-2 ├─ any program + model you choose (default Codex gpt-6-luna @ xhigh), one Herdr pane + git worktree each
+                   ├─ worker-2 ├─ any program + model you choose (default Codex gpt-6-luna @ max), one Herdr pane + git worktree each
                    └─ worker-3 ┘
                    ▼
                  review ─(errors + proposed fix ─> same worker, max 2 fix rounds)─> cherry-pick onto agent/integration-<run> ─> quality gate
@@ -31,9 +31,9 @@ The orchestrator asks with clickable choices (you get notified via Herdr / Remot
 | Role | Who | Job |
 |---|---|---|
 | You | - | Ask for a change, make the critical decisions, approve the merge and push |
-| Orchestrator | Any agent program and model you choose (default Claude Code, Opus 5.5) | Plans tasks, writes task files, reviews, integrates |
+| Orchestrator | Any agent program and model you choose (default Claude Code, Opus 5.6) | Plans tasks, writes task files, reviews, integrates |
 | Scout (optional) | Claude Code subagent, the model you choose (default Sonnet 5.5), read-only | Only for research that would flood the orchestrator's context, or independent questions in parallel; by default the orchestrator researches itself |
-| Workers 1-3 | Any agent program and model you choose (default Codex `gpt-6-luna`, `xhigh`) | Write the code, each in its own git worktree |
+| Workers 1-3 | Any agent program and model you choose (default Codex `gpt-6-luna`, `max`) | Write the code, each in its own git worktree |
 | Herdr | terminal multiplexer | Runs all agents; keeps them alive when you detach |
 | `scheduler.py` | Python stdlib CLI | Tracks who works on what and enforces the rules |
 
@@ -385,6 +385,7 @@ agent-kit --help
 | `agent-kit config --show` / `--list` | Show the workspace's current roles / every known model |
 | `agent-kit start` | Open the workspace in the Herdr app and launch the orchestrator with its program, model and effort; legacy Herdr attaches as before |
 | `agent-kit continue [--session=ID] [--force]` | Restart the orchestrator with the current config in the workspace's last active chat |
+| `agent-kit stats [--run=ID] [--json]` | Tokens, cost, time and fix rounds of every run, or one run split by role. Read from the Claude Code and Codex logs on this computer and saved when a run ends, because those logs are deleted later. Costs are API prices (`.agent-system/prices.json`), not your bill |
 | `agent-kit hub enable` / `hub disable` | Show / hide the workspace on the Agent Hub website (needs `agent-kit hub-login` on this computer once); see the [Agent Hub guide](docs/agent-hub.md). `create` and `update` already enable a never-enabled workspace when the computer is logged in; a `disable` is kept |
 | `agent-kit <target-repo>` | Legacy: install the kit **inside** a repo you own (also edits its `.gitignore`) |
 | `agent-kit --version` (or `-V`) | Show the kit's version and where it comes from; inside a workspace (or with `--folder=<repo>`) also the version that workspace was last created/updated with, and whether it needs `agent-kit update` |
@@ -456,12 +457,12 @@ Each workspace has three roles. `agent-kit create` asks for them on a terminal (
 
 | Role | What it does | Programs | Default |
 |---|---|---|---|
-| orchestrator | The main session: plans, reviews, integrates, asks you | Any program (Claude Code and Codex verified); launched by `agent-kit start` | `claude-opus-5-5`, `high` |
+| orchestrator | The main session: plans, reviews, integrates, asks you | Any program (Claude Code and Codex verified); launched by `agent-kit start` | `claude-opus-5-6`, `medium` |
 | scout | Optional read-only research subagent (the orchestrator researches itself by default) | Claude Code only (with another orchestrator, it researches itself) | `claude-sonnet-5-5`, `medium` |
-| worker | Implements the tasks | Any program (Claude Code and Codex verified); launched by the scheduler | `gpt-6-luna`, `xhigh` |
+| worker | Implements the tasks | Any program (Claude Code and Codex verified); launched by the scheduler | `gpt-6-luna`, `max` |
 
 ```bash
-agent-kit config --model-orchestrator=opus --effort-orchestrator=high
+agent-kit config --model-orchestrator=opus --effort-orchestrator=medium
 agent-kit config --model-worker=gpt-6-sol --effort-worker=high
 agent-kit config --model-worker=grok/grok-4      # unverified program: <program>/<model>
 agent-kit config --list                          # every known model with its efforts
@@ -755,6 +756,7 @@ agent-kit update --folder=~/Code/myrepo              # roll it out to each works
 | `models.py` | Model registry: the programs Herdr can launch (Claude Code and Codex verified, the rest unverified), Claude model list, Codex catalog, effort checks, the pick-from table |
 | `kitconfig.py` | `agent-kit config`: choose program, model and effort per role; writes config, Claude settings and the scout file |
 | `kitstart.py` | `agent-kit start` / `continue`: open Herdr and launch (or resume) the orchestrator |
+| `stats.py`, `prices.json` | `agent-kit stats`: tokens, cost, time and fix rounds of runs; the dated API price table |
 | `WORKER-RULES.md` | Rules every worker reads, whatever its program |
 | `config.json` | Config template (no `project`; `create` fills it in; default models per role) |
 | `prompts/` | Task and repair file templates, review checklist, research packet, readiness gate |

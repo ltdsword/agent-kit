@@ -2667,6 +2667,14 @@ class Scheduler:
         result["cleanup"] = self._finish_cleanup(run_id)
         return result
 
+    def save_stats(self, run_id: str) -> None:
+        """Keep an ended run's token, cost and time numbers: the chat logs are deleted later. Best effort."""
+        try:
+            import stats
+            stats.save(self.workspace_root, self.store.load(run_id))
+        except Exception as e:
+            print(f"run statistics could not be saved: {e}", file=sys.stderr)
+
     def _record_finish(self, state: dict, result: dict) -> dict:
         state["finish"] = result
         log_event(state, "finish", **{k: v for k, v in result.items() if k in ("choice", "branch", "result")})
@@ -3800,6 +3808,7 @@ def main(argv=None) -> int:
                 out = {r["run_id"]: r["status"] for r in s.store.list_runs()}
             else:
                 out = {"status": s.close_run(a.run, a.status, a.reason, a.decision)["status"]}
+                s.save_stats(a.run)
         elif a.cmd == "research":
             if a.action == "round":
                 out = s.research_round(a.run, a.question, a.evidence, a.summary)
@@ -3851,7 +3860,11 @@ def main(argv=None) -> int:
         elif a.cmd == "report":
             out = s.report(a.run, a.summary.read_text() if a.summary else "")
         elif a.cmd == "finish":
-            out = s.finish_ask(a.run, a.recommend, a.deadline) if a.action == "ask" else s.finish_apply(a.run, a.decision)
+            if a.action == "ask":
+                out = s.finish_ask(a.run, a.recommend, a.deadline)
+            else:
+                out = s.finish_apply(a.run, a.decision)
+                s.save_stats(a.run)
         elif a.cmd == "resume":
             out = s.resume(a.run)
         elif a.cmd == "worker-release":

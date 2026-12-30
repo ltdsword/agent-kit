@@ -8,9 +8,9 @@ you mostly use part 4. Command reference: [README.md](README.md).
 | Role | Model | Job |
 |---|---|---|
 | You | - | Ask for a feature, answer decisions, approve the merge and push |
-| Orchestrator | Any agent program and model you choose (default Claude Code, Opus 5.5) | Plans, writes task specs, reviews, integrates |
+| Orchestrator | Any agent program and model you choose (default Claude Code, Opus 5.6) | Plans, writes task specs, reviews, integrates |
 | Scout (optional) | Claude Code subagent, the model you choose (default Sonnet 5.5), read-only | Only for research that would flood Opus's context, or independent questions in parallel; by default Opus researches itself |
-| Workers 1-3 | Any agent program and model you choose (default Codex `gpt-6-luna` at `xhigh`) | Write the code, each in its own git worktree |
+| Workers 1-3 | Any agent program and model you choose (default Codex `gpt-6-luna` at `max`) | Write the code, each in its own git worktree |
 | Herdr | - | Runs and shows all of these terminals; keeps them alive if you detach |
 | `scheduler.py` | - | Tracks who works on what, enforces the rules |
 

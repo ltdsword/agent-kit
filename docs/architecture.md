@@ -179,6 +179,7 @@ flowchart LR
 | `agentctl.py` | The connector: builds snapshots, syncs changes, delivers answers and prompts, publishes documents |
 | `hubctl.py` | Hub accounts, computer registration, backend start/stop, autostart, proxy setup |
 | `kitstart.py` | Opens the orchestrator with the configured model, or resumes its last chat |
+| `stats.py`, `prices.json` | Counts tokens, cost, time and fix rounds per run; the dated API price table |
 | `kitconfig.py`, `models.py` | Settings and the list of known programs and models |
 | `herdr_tasks.py`, `artifacts.py` | Show runs inside the Herdr app. Best effort: a failure here never stops a run |
 | `hubschema.py`, `hub-protocol.schema.json` | Check hub messages against the shared protocol |

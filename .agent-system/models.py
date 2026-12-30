@@ -15,11 +15,12 @@ from pathlib import Path
 # Claude Code: aliases resolve to the latest model of that family; full IDs pin one.
 CLAUDE_MODELS = [
     ("claude-fable-5-1", "Fable 5.1"),
+    ("claude-opus-5-6", "Opus 5.6"),
     ("claude-opus-5-5", "Opus 5.5"),
     ("claude-sonnet-5-5", "Sonnet 5.5"),
     ("claude-haiku-5-5", "Haiku 5.5"),
 ]
-CLAUDE_ALIASES = {"fable": "claude-fable-5-1", "opus": "claude-opus-5-5",
+CLAUDE_ALIASES = {"fable": "claude-fable-5-1", "opus": "claude-opus-5-6",
                   "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 

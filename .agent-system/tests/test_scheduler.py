@@ -1949,7 +1949,7 @@ class TestFinish(WorkspaceBase):
 
 class TestModels(Base):
     def test_resolve_aliases_catalog_and_unverified(self):
-        self.assertEqual(M.resolve("opus")["model"], "claude-opus-5-5")
+        self.assertEqual(M.resolve("opus")["model"], "claude-opus-5-6")
         self.assertEqual(M.resolve("claude-sonnet-5-5")["kind"], "claude")
         x = M.resolve("gpt-x-sol")
         self.assertEqual((x["kind"], x["efforts"], x["verified"]), ("codex", ["low", "high", "ultra"], True))
@@ -2735,7 +2735,7 @@ class TestInstall(Base):
         cfg_path = self.ws / ".agent-system" / "config.json"
         self.assertEqual(json.loads(cfg_path.read_text())["worker"]["model"], "gpt-x-sol")
         settings = self.ws / ".claude" / "settings.json"
-        self.assertEqual(json.loads(settings.read_text())["model"], "claude-opus-5-5")
+        self.assertEqual(json.loads(settings.read_text())["model"], "claude-opus-5-6")
         out = self.kit("config", "--model-orchestrator=sonnet", "--effort-orchestrator=max", cwd=self.ws).stdout
         self.assertIn("launches claude claude-sonnet-5-5, effort max", out)
         self.assertEqual(json.loads(settings.read_text())["model"], "claude-sonnet-5-5")

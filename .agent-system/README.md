@@ -4,12 +4,12 @@ Reference for the files and commands in this directory. For a step-by-step walkt
 (Herdr basics, first task, adopting results, reusing in another repo) read **[GUIDE.md](GUIDE.md)**.
 
 ```text
-User request -> orchestrator: configured program + model (default Claude Code, Opus 5.5), launched by `agent-kit start`
+User request -> orchestrator: configured program + model (default Claude Code, Opus 5.6), launched by `agent-kit start`
                  |- research: the orchestrator itself, read-only (max 3 rounds/request); optional scout subagent
                  |  (default Sonnet 5.5, effort medium) only for very large or parallel research
                  v
             1..N task DAG -> scheduler.py (leases, states, durable JSON) -> workers
-                 worker-1 / worker-2 / worker-3: the configured program + model (default Codex gpt-6-luna @ xhigh), one Herdr app space + git worktree each
+                 worker-1 / worker-2 / worker-3: the configured program + model (default Codex gpt-6-luna @ max), one Herdr app space + git worktree each
                  task plan per worker: gen-tasks/<task-name>-<dd-mm-yy>.md (written by Opus)
                  -> wait -> collect (diff captured + appended to the task file) -> Opus review
                  (verdict + report appended) -> sequential cherry-pick onto agent/integration-<run>
@@ -26,6 +26,7 @@ User request -> orchestrator: configured program + model (default Claude Code, O
 | `models.py` | Model registry: Herdr agent programs (Claude Code and Codex verified, others unverified), Claude list, Codex catalog, effort checks, pick-from table |
 | `kitconfig.py` | `agent-kit config`: choose program/model/effort per role, switch linked repos with `--repo NAME`, or show current settings |
 | `kitstart.py` | `agent-kit start` / `continue`: open Herdr and launch the orchestrator with its program/model/effort, or resume its last chat |
+| `stats.py`, `prices.json` | `agent-kit stats`: tokens, cost, time and fix rounds per run, read from the Claude Code and Codex logs and saved as `stats.json` when a run ends; the dated API price table |
 | `agentctl.py` | Agent Hub connector: enable the workspace, preview a sync, deliver queued commands, sync status and documents, and manage the connector |
 | `hubctl.py` | Agent Hub account, computer registration, local backend and proxy-setup commands |
 | `scripts/record-session.py` | Claude Code hook (SessionStart, UserPromptSubmit): saves the workspace's active chat id to `.orchestrator/orchestrator.json` |
