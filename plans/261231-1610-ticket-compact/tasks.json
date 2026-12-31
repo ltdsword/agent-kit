@@ -1,0 +1,34 @@
+{
+ "title": "Compact and ticket stats",
+ "goal": "After each finished run the kit saves the ticket summary, reports to the leader and compacts the ticket's chat; agent-kit stats --ticket shows all runs of a ticket and the total.",
+ "tasks": [
+  {
+   "id": "T1",
+   "title": "agent-kit ticket done and the compact helper",
+   "summary": "New ticket done command: checks nothing is open, saves the summary, reports to the leader, then a background helper compacts the idle chat once and confirms it from the chat log.",
+   "depends_on": [],
+   "packet": "gen-tasks/compact-done-31-12-26.md",
+   "owned_paths": [".agent-system/tickets.py", ".agent-system/templates/ORCHESTRATOR.section.md", ".agent-system/GUIDE.md", ".agent-system/tests/test_tickets.py", ".agent-system/tests/test_tickets_flow.py"],
+   "acceptance": [
+    "ticket done refuses while a run of the ticket is active, a merge decision isn't carried out, or a decision of its runs is waiting.",
+    "/compact is sent at most once, only to that ticket's idle chat with an empty input line, and never during a run or an open decision.",
+    "A failed, impossible or late compact never undoes the completed run; the leader gets a note.",
+    "With tickets off, everything behaves as before."
+   ]
+  },
+  {
+   "id": "T2",
+   "title": "agent-kit stats --ticket",
+   "summary": "stats --ticket shows every run of a ticket, the work between runs, compacts and the total; a leader chat that only mentions a run is no longer counted as its orchestrator.",
+   "depends_on": [],
+   "packet": "gen-tasks/compact-stats-31-12-26.md",
+   "owned_paths": [".agent-system/stats.py", ".agent-system/scripts/record-session.py", ".agent-system/scripts/verify.sh", ".agent-system/scripts/install.sh", "README.md", ".agent-system/README.md", ".agent-system/tests/test_stats.py"],
+   "acceptance": [
+    "The ticket total equals its runs plus the work between them; no request is counted twice.",
+    "For a run with a ticket, only the ticket's own chats count as orchestrator.",
+    "Runs without a ticket give exactly the same numbers and output as before.",
+    "verify.sh --full doesn't pass AGENT_KIT_TICKET to the kit's own tests."
+   ]
+  }
+ ]
+}
