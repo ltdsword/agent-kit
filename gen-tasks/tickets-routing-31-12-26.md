@@ -307,3 +307,7 @@ Everything else allowed above: just do it. Never work around a block.
 
 - `.agent-system/scripts/verify.sh` exit 0 on agent/integration-tickets at 34156f44db0e (log `.orchestrator/runs/tickets/logs/verify-1798706335.log`)
 - Task MERGED; run DONE
+
+## Finished (31/12/26 15:50)
+
+- merged into hub/plan, pushed to origin/hub/plan (decision D5)

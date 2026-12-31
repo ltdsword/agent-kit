@@ -359,3 +359,7 @@ Each of 1-4 and 6 gets a test that fails without the fix.
 
 - `.agent-system/scripts/verify.sh` exit 0 on agent/integration-tickets at 34156f44db0e (log `.orchestrator/runs/tickets/logs/verify-1798706335.log`)
 - Task MERGED; run DONE
+
+## Finished (31/12/26 15:50)
+
+- merged into hub/plan, pushed to origin/hub/plan (decision D5)
