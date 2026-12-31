@@ -6,6 +6,11 @@
 #   agent-kit start  [--folder=<repo>] [--dry-run] [--no-attach]   open Herdr + launch the orchestrator
 #   agent-kit continue [--folder=<repo>] [--session=ID] [--force] [--dry-run] [--no-attach]
 #   agent-kit stats [--folder=<repo>] [--run=ID] [--json]   tokens, cost, time and fix rounds of runs
+#   agent-kit ticket new TITLE [--brief FILE] [--no-start] [--folder=<repo>]
+#   agent-kit ticket list [--json] [--folder=<repo>]
+#   agent-kit ticket open REF [--folder=<repo>]
+#   agent-kit ticket note REF TEXT [--folder=<repo>]
+#   agent-kit ticket tell leader|REF TEXT [--folder=<repo>]
 #   agent-kit create-user|reset-password --name=<u> | hub-login --name=<u> [--url=<proxy>] [--computer-name=<n>]
 #   agent-kit hub start|stop|status | hub autostart on|off|status | proxy-setup [--rotate-admin-key] [--origins ...]
 #   agent-kit hub enable|disable [--folder=<repo>]   show / hide a workspace on the hub website
@@ -33,7 +38,7 @@ usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' 
 die() { echo "error: $*" >&2; exit 1; }
 
 CMD=""; DRY=0; FORCE_AGENT=0; FOLDER=""; TARGET=""; MODEL_ARGS=(); NEW_ARGS=(); REPO_ARGS=(); NO_ATTACH=0; FORCE=0; SESSION=""; INIT_GIT=0; SHOW_VERSION=0; NO_HUB=0; NO_INPUT=0
-CREATE_NAME=""; CREATE_LOCATION=""; STATS_ARGS=()
+CREATE_NAME=""; CREATE_LOCATION=""; STATS_ARGS=(); TICKET_ARGS=()
 is_hub_command() {
   case "$1" in
     create-user|reset-password|hub-login|hub|proxy-setup) return 0 ;;
@@ -42,10 +47,20 @@ is_hub_command() {
 }
 while [ $# -gt 0 ]; do
   if [ "$1" = --dry-run ]; then DRY=1; shift; continue; fi
+  if [ "$CMD" = ticket ]; then
+    case "$1" in
+      --folder=*) FOLDER="${1#--folder=}"; [ -n "$FOLDER" ] || die "--folder needs a value" ;;
+      --folder) [ $# -ge 2 ] || die "--folder needs a value"; FOLDER="$2"; shift ;;
+      *) TICKET_ARGS+=("$1") ;;
+    esac
+    shift
+    continue
+  fi
   if [ -n "$CMD" ] && is_hub_command "$CMD"; then NEW_ARGS+=("$1"); shift; continue; fi
   case "$1" in
     --model-*=*|--effort-*=*|--num-worker=*) MODEL_ARGS+=("$1") ;;
-    --model-*|--effort-*|--num-worker) [ $# -ge 2 ] || die "$1 needs a value"; MODEL_ARGS+=("$1=$2"); shift ;;
+    --model-*|--effort-*|--num-worker|--tickets) [ $# -ge 2 ] || die "$1 needs a value"; MODEL_ARGS+=("$1=$2"); shift ;;
+    --tickets=*) MODEL_ARGS+=("$1") ;;
     --show|--list) MODEL_ARGS+=("$1") ;;
     --no-input) MODEL_ARGS+=("$1"); NO_INPUT=1 ;;
     --no-attach) NO_ATTACH=1 ;;
@@ -71,7 +86,7 @@ while [ $# -gt 0 ]; do
     --version|-V) SHOW_VERSION=1 ;;
     -*) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
     *)
-      if [ -z "$CMD$TARGET" ] && { [ "$1" = create ] || [ "$1" = update ] || [ "$1" = config ] || [ "$1" = start ] || [ "$1" = continue ] || [ "$1" = stats ] || is_hub_command "$1"; }; then CMD="$1"
+      if [ -z "$CMD$TARGET" ] && { [ "$1" = create ] || [ "$1" = update ] || [ "$1" = config ] || [ "$1" = start ] || [ "$1" = continue ] || [ "$1" = stats ] || [ "$1" = ticket ] || is_hub_command "$1"; }; then CMD="$1"
       elif [ -z "$CMD$TARGET" ]; then TARGET="$1"
       else echo "unexpected argument: $1" >&2; exit 2
       fi ;;
@@ -136,7 +151,7 @@ cmd_version() {  # agent-kit --version [--folder=<repo>]
 
 copy_kit() {  # copy_kit <dest>: kit code, docs, prompts, scripts, tests, templates (never config.json)
   do_ mkdir -p "$1/.agent-system" "$1/.claude/agents"
-  for item in scheduler.py models.py kitconfig.py kitstart.py stats.py prices.json agentctl.py hubctl.py hubschema.py artifacts.py herdr_tasks.py artifacts hub-protocol.schema.json WORKER-RULES.md README.md GUIDE.md docs prompts scripts tests templates; do
+  for item in scheduler.py models.py kitconfig.py kitstart.py tickets.py stats.py prices.json agentctl.py hubctl.py hubschema.py artifacts.py herdr_tasks.py artifacts hub-protocol.schema.json WORKER-RULES.md README.md GUIDE.md docs prompts scripts tests templates; do
     [ -e "$SRC/.agent-system/$item" ] || continue
     do_ rm -rf "$1/.agent-system/$item"
     do_ cp -r "$SRC/.agent-system/$item" "$1/.agent-system/$item"
@@ -734,6 +749,21 @@ cmd_stats() {  # the kit's own stats.py: it also reads workspaces that were not 
   PYTHONDONTWRITEBYTECODE=1 exec python3 "$SRC/.agent-system/stats.py" --workspace "$dest" ${STATS_ARGS[@]+"${STATS_ARGS[@]}"}
 }
 
+cmd_ticket() {
+  local dest repo_name arg
+  if [ -f "${FOLDER:-$PWD}/.agent-system/config.json" ]; then dest="${FOLDER:-$PWD}"
+  else resolve_folder; fi
+  [ -f "$dest/.agent-system/config.json" ] || die "$dest has no kit (.agent-system/config.json): use 'agent-kit create'"
+  [ -f "$dest/.agent-system/tickets.py" ] || die "workspace has no tickets.py; run agent-kit update first"
+  if [ $DRY -eq 1 ]; then
+    printf '[dry-run] python3 %q --workspace %q' "$dest/.agent-system/tickets.py" "$dest"
+    for arg in ${TICKET_ARGS[@]+"${TICKET_ARGS[@]}"}; do printf ' %q' "$arg"; done
+    printf '\n'
+  else
+    PYTHONDONTWRITEBYTECODE=1 exec python3 "$dest/.agent-system/tickets.py" --workspace "$dest" ${TICKET_ARGS[@]+"${TICKET_ARGS[@]}"}
+  fi
+}
+
 cmd_hubctl() {
   if [ $DRY -eq 1 ]; then
     printf '[dry-run] python3 %q --source %q' "$SRC/.agent-system/hubctl.py" "$SRC"
@@ -750,6 +780,7 @@ case "$CMD" in
   create) cmd_create ;;
   start|continue) cmd_start ;;
   stats) cmd_stats ;;
+  ticket) cmd_ticket ;;
   update) cmd_update ;;
   config) cmd_config ;;
   *) cmd_legacy ;;

@@ -93,18 +93,41 @@ def live_agent(herdr: S.Herdr | S.Hc, name: str) -> dict | None:
     return rec if rec and state != "absent" else None
 
 
+def ticket_names(ws: Path) -> tuple[set[str], set[str]]:
+    names, terminals = set(), set()
+    for path in (ws / ".orchestrator" / "tickets").glob("*/ticket.json"):
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if isinstance(rec.get("name"), str):
+            names.add(rec["name"])
+        if isinstance(rec.get("terminal"), str):
+            terminals.add(rec["terminal"])
+    return names, terminals
+
+
+def is_ticket_chat(rec: dict, names: set[str], terminals: set[str]) -> bool:
+    name, pane_id = rec.get("name"), rec.get("pane_id")
+    return ((isinstance(name, str) and name in names) or
+            ((not name or name == pane_id) and isinstance(pane_id, str) and pane_id in terminals))
+
+
 def find_orchestrator(ws: Path, cfg: dict, p: dict, env, runner) -> tuple[dict, str] | None:
     """Find a live orchestrator by its name or by its workspace in either backend."""
     current = S.make_herdr(cfg, env, runner).backend
     backends = {"hc": S.Hc(runner=runner), "legacy": S.Herdr(runner=runner)}
     order = [current, *(backend for backend in backends if backend != current)]
+    names, terminals = ticket_names(ws)
     for backend_name in order:
         backend = backends[backend_name]
         try:
             rec, state = backend.agent_record(p["name"])
         except (S.SchedulerError, OSError, subprocess.TimeoutExpired):
             rec, state = None, "unknown"
-        if rec and state != "absent":
+        if rec and state != "absent" and not is_ticket_chat(rec, names, terminals):
             return rec, backend_name
         try:
             records = backend.agent_list()
@@ -113,6 +136,8 @@ def find_orchestrator(ws: Path, cfg: dict, p: dict, env, runner) -> tuple[dict, 
         for rec in records or []:
             cwd = rec.get("cwd")
             if rec.get("agent_status") == "absent" or rec.get("kind") != p["kind"] or not cwd:
+                continue
+            if is_ticket_chat(rec, names, terminals):
                 continue
             try:
                 if Path(cwd).resolve() == ws.resolve():
@@ -177,7 +202,10 @@ def launch(p: dict, herdr: S.Herdr | S.Hc, timeout_ms: int, log=print) -> str:
         save_session(ws, p["kind"], sid, p["name"], herdr.backend)
     ws_id, pane = herdr.workspace_create(p["ws"], p["label"])
     try:
-        herdr.agent_start(p["name"], pane, p["args"], timeout_ms, kind=p["kind"])
+        start_options = {}
+        if herdr.backend == "hc" and "AGENT_KIT_TICKET" in os.environ:
+            start_options["argv_prefix"] = ["env", "-u", "AGENT_KIT_TICKET"]
+        herdr.agent_start(p["name"], pane, p["args"], timeout_ms, kind=p["kind"], **start_options)
     except S.SchedulerError as e:
         if "agent_not_ready" in str(e):
             herdr.focus(p["name"])

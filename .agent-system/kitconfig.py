@@ -173,6 +173,7 @@ def describe(cfg: dict) -> str:
         lines.append("repos:")
         for name in repos:
             lines.append(f"{'*' if name == project.get('path') else ' '} {name}")
+    lines.append(f"ticket chats: {'on' if (cfg.get('tickets') or {}).get('enabled') is True else 'off'}")
     return "\n".join(lines)
 
 
@@ -201,6 +202,7 @@ def main(argv=None, herdr=None) -> int:
         ap.add_argument(f"--effort-{role}")
     ap.add_argument("--num-worker", type=int, help=f"number of parallel workers (1..{MAX_WORKERS})")
     ap.add_argument("--repo", help="switch the active linked repository")
+    ap.add_argument("--tickets", choices=("on", "off"), help="enable or disable ticket chats")
     ap.add_argument("--list", action="store_true", help="show every known model and exit")
     ap.add_argument("--show", action="store_true", help="show the current roles and exit")
     ap.add_argument("--no-input", action="store_true", help="never prompt (fail on unknown names)")
@@ -241,9 +243,12 @@ def main(argv=None, herdr=None) -> int:
         print(describe(cfg))
         return 0
 
+    if a.tickets is not None:
+        cfg["tickets"] = {"enabled": a.tickets == "on"}
     interactive = sys.stdin.isatty() and not a.no_input
     given = {r: (getattr(a, f"model_{r}"), getattr(a, f"effort_{r}")) for r in ROLES}
-    ask_all = interactive and not any(m or e for m, e in given.values()) and a.num_worker is None
+    ask_all = (interactive and not any(m or e for m, e in given.values()) and a.num_worker is None
+               and a.tickets is None)
     try:
         if a.num_worker is not None:
             set_num_workers(cfg, a.num_worker)
