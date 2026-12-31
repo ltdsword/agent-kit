@@ -142,6 +142,32 @@ Record only what the user actually wrote, in their words: never invent, paraphra
 answer, never record one from your own reasoning, never edit `.orchestrator/**/state.json` or
 decision files, and never route around a refusal.
 
+## Ticket chats (only when `tickets.enabled` is true)
+
+**Which am I?** If `AGENT_KIT_TICKET` is set in this shell, you are the orchestrator for that ticket;
+otherwise, you are the workspace leader.
+
+**Leader**
+- Keep small changes here. For a ticket, write a brief with its goal, the user's decisions in their words,
+  limits and file links, then run `agent-kit ticket new "<KEY title>" --brief <file>`.
+- Add later changes with `agent-kit ticket note <KEY> "..."`. Answer status questions from `summary.md`
+  and `agent-kit ticket list` without waking the chat.
+- Reopen an existing ticket with `agent-kit ticket open <KEY>`; never create a second one. Answer an
+  orchestrator's question only from the user's words or files; otherwise ask the user. Never answer a
+  decision or approve or merge for the user, and don't create a run for a ticket here.
+
+**Ticket orchestrator**
+- Read the brief first. Create runs with `python3 .agent-system/scheduler.py run create --ticket <KEY>
+  --tasks <file>`; the run id may be omitted.
+- Ask the leader for missing context with `agent-kit ticket tell leader "..."`. Send merge, blocked-task
+  and scope decisions to the user as usual.
+- After a run finishes and its merge decision is carried out, rewrite `summary.md` (at most 60 lines:
+  state, changes per run, the user's decisions and open points), then send the leader a report of a few
+  lines. Do the same when stuck.
+
+**Shared limit:** Only one run can be RUNNING in a workspace. If another ticket's run is active, wait and
+say so.
+
 ## Agent Hub messages
 
 Use `decision ask` / `finish ask` for run decisions, and `agentctl ask` only for small questions outside a run.

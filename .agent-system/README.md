@@ -26,6 +26,7 @@ User request -> orchestrator: configured program + model (default Claude Code, O
 | `models.py` | Model registry: Herdr agent programs (Claude Code and Codex verified, others unverified), Claude list, Codex catalog, effort checks, pick-from table |
 | `kitconfig.py` | `agent-kit config`: choose program/model/effort per role, switch linked repos with `--repo NAME`, or show current settings |
 | `kitstart.py` | `agent-kit start` / `continue`: open Herdr and launch the orchestrator with its program/model/effort, or resume its last chat |
+| `tickets.py` | `agent-kit ticket`: create, list, reopen and message kept Claude chats for tickets |
 | `stats.py`, `prices.json` | `agent-kit stats`: tokens, cost, time and fix rounds per run, read from the Claude Code and Codex logs and saved as `stats.json` when a run ends; the dated API price table |
 | `agentctl.py` | Agent Hub connector: enable the workspace, preview a sync, deliver queued commands, sync status and documents, and manage the connector |
 | `hubctl.py` | Agent Hub account, computer registration, local backend and proxy-setup commands |
@@ -67,6 +68,7 @@ only the active repo, never the workspace. Without `project.path` the kit runs i
 | `herdr.alerts` | `true` (default): show in-app alerts for decisions, blocked workers and finished runs; set `false` to disable |
 | `herdr.artifacts` | `true` (default): publish a board for each run and decision cards in the Herdr app; set `false` to disable |
 | `herdr.tasks` | `true` (default): show each run's tasks in Herdr's Tasks panel (state, live worker, status line) instead of the run board; closing a run (`run close`, or a passing `verify`) marks its unfinished tasks done; set `false` for the board. |
+| `tickets.enabled` | Missing or `false` by default; use `agent-kit config --tickets=on\|off` to enable or disable ticket chats |
 | `project.path` | Active repo symlink name; the scheduler runs one repo at a time. |
 | `project.repos` | Symlink names for a multi-repo workspace; switch the active one with `agent-kit config --repo NAME`. Single-repo workspaces may omit this key. |
 
@@ -92,10 +94,12 @@ Prefix every command with `python3 .agent-system/scheduler.py`. Add `--json` bef
 | `agent-kit hub start\|stop\|status` | Start the local backend and connectors for enabled registered workspaces, stop them and the backend with a 10-second wait, or inspect status |
 | `agent-kit hub enable\|disable [--folder=<repo>]` | Show or hide a workspace on the hub website. `enable` needs `hub-login` on this computer; it starts the backend if needed, enables the connector and connects now if the orchestrator is live. `disable` stops the connector; the choice survives `agent-kit update`. `create`/`update` enable a never-enabled workspace on a logged-in computer by themselves (`--no-hub` skips it), and doctor warns when one is missing |
 | `agent-kit hub autostart on\|off\|status` | Install, remove, or inspect the systemd user service for Agent Hub |
+| `agent-kit ticket new "<KEY title>" [--brief FILE] [--no-start]` / `list [--json]` / `open REF` / `note REF TEXT` / `tell leader\|REF TEXT` | Create and manage ticket chats; `REF` is a ticket key or full name |
+| `agent-kit config --tickets=on\|off` | Enable or disable ticket chats |
 | `agent-kit proxy-setup [--rotate-admin-key] [--origins ...]` | Provision the shared Agent Hub proxy |
 | `ask --title .. --question .. --option 'A=label' --option 'B=label' --recommend A [--deadline HOURS]` | Open a question in the inbox, outside a run; `--deadline` defaults to 24 hours and cannot exceed 24 hours |
 | `pool init` / `pool show` | Create the worktree root, show slot paths/state; show per-slot model resolution |
-| `run create --run ID --tasks FILE [--base REF] [--request-id ID]` | Validate run title/goal and task DAG (1..`max_tasks_per_request`), create `agent/integration-ID` worktree |
+| `run create [--run ID] --tasks FILE [--base REF] [--request-id ID] [--ticket REF]` | Validate run title/goal and task DAG (1..`max_tasks_per_request`), create `agent/integration-ID` worktree; a ticket run can omit its id |
 | `run status --run ID` / `run list` / `run close --run ID --status BLOCKED\|FAILED --reason ...` | Inspect or close runs |
 | `research round --run ID --evidence FILE --question Q...` | Register a research dossier, by Opus or the optional scout (rejects a 4th round per request) |
 | `task new --name "<name>" [--date dd-mm-yy]` | Create `gen-tasks/<name>-<dd-mm-yy>.md` from the template (`-2`, `-3` on collision) |

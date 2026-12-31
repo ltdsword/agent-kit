@@ -153,6 +153,12 @@ programs supported by Herdr are available but marked unverified (`models.py`).
 
 Some of these limits are enforced by code and some are instructions in the prompts. Section 11 says which.
 
+When `tickets.enabled` is true, work has three levels: the workspace leader, one kept Claude
+orchestrator chat per ticket, and the existing workers. `AGENT_KIT_TICKET` marks a ticket chat; its
+runs save the ticket name in `state.json`. The Hub connector routes run answers and replies to that
+ticket's chat, and separate free-text prompts to the leader. Runs still share one RUNNING slot across
+the workspace.
+
 ## 5. Kit modules
 
 ```mermaid
@@ -179,6 +185,7 @@ flowchart LR
 | `agentctl.py` | The connector: builds snapshots, syncs changes, delivers answers and prompts, publishes documents |
 | `hubctl.py` | Hub accounts, computer registration, backend start/stop, autostart, proxy setup |
 | `kitstart.py` | Opens the orchestrator with the configured model, or resumes its last chat |
+| `tickets.py` | Creates, lists, reopens and messages kept ticket chats |
 | `stats.py`, `prices.json` | Counts tokens, cost, time and fix rounds per run; the dated API price table |
 | `kitconfig.py`, `models.py` | Settings and the list of known programs and models |
 | `herdr_tasks.py`, `artifacts.py` | Show runs inside the Herdr app. Best effort: a failure here never stops a run |
@@ -237,6 +244,7 @@ committed before the run starts.
 | Path | Content |
 |---|---|
 | `runs/<run>/state.json` | The truth about a run: tasks, workers, decisions, research, events |
+| `tickets/<name>/` | `ticket.json`, the leader-written `brief.md`, and the ticket orchestrator's `summary.md` |
 | `runs/<run>/reports/` | Worker reports (`T1.json`), real diffs (`T1.diff`) and checker reports |
 | `runs/<run>/decisions/D1.md` | One readable file per decision |
 | `runs/<run>/research/`, `packets/`, `logs/` | Research notes, generated task headers, gate and check logs |

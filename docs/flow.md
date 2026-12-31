@@ -57,6 +57,16 @@ You are needed at the start, at the merge question, and in between only for crit
 
 A small change can skip research: its task is marked `trivial`, or the orchestrator edits directly.
 
+### Ticket chat flow
+
+With `tickets.enabled`, the workspace leader creates a ticket brief and opens its kept Claude chat.
+That ticket orchestrator reads the brief and creates a run with `run create --ticket <KEY>`; the run id
+can be omitted. Ticket runs still share one RUNNING slot across the workspace. Hub answers and replies
+attached to that run route to its ticket chat; separate free-text Hub prompts go to the leader. If the
+ticket chat is closed, an answer stays saved and the leader gets a reopen hint. After the run's merge
+decision is carried out, or when stuck, the ticket orchestrator updates `summary.md` and reports to the
+leader.
+
 ## 2. Starting a session
 
 `agent-kit start` runs `kitstart.py`:

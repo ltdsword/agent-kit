@@ -52,29 +52,19 @@ def ticket_dir(ws: Path, name: str) -> Path:
 
 
 def records(ws: Path) -> list[dict]:
-    found = []
-    root = ws / ".orchestrator" / "tickets"
-    try:
-        paths = root.glob("*/ticket.json")
-        for path in paths:
-            try:
-                rec = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if isinstance(rec, dict) and isinstance(rec.get("name"), str):
-                found.append(rec)
-    except OSError:
-        pass
-    return sorted(found, key=lambda rec: rec["name"])
+    return S.ticket_records(ws)
 
 
 def find(ws: Path, ref: str) -> dict:
-    known = records(ws)
-    for rec in known:
-        if rec["name"] == ref or (rec.get("key") and str(rec["key"]).casefold() == ref.casefold()):
-            return rec
-    labels = [f"{rec['name']} ({rec['key']})" if rec.get("key") else rec["name"] for rec in known]
-    raise S.SchedulerError(f"ticket not found: {ref}; known tickets: {', '.join(labels) if labels else 'none'}")
+    try:
+        return S.find_ticket(ws, ref)
+    except S.SchedulerError as error:
+        if not str(error).startswith("unknown ticket "):
+            raise
+        known = S.ticket_records(ws)
+        labels = [f"{rec['name']} ({rec['key']})" if rec.get("key") else rec["name"] for rec in known]
+        raise S.SchedulerError(
+            f"ticket not found: {ref}; known tickets: {', '.join(labels) if labels else 'none'}") from error
 
 
 def save(ws: Path, rec: dict) -> None:
@@ -129,6 +119,7 @@ def live(ws: Path, rec: dict, herdr) -> tuple[dict | None, str]:
 
 def _answered_prompt(ws: Path, rec: dict) -> str | None:
     root = ws / ".orchestrator" / "runs"
+    waiting_runs = []
     try:
         paths = sorted(root.glob("*/state.json"))
     except OSError:
@@ -138,18 +129,35 @@ def _answered_prompt(ws: Path, rec: dict) -> str | None:
             state = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(state, dict) or state.get("ticket") != rec["name"] or state.get("status") != "RUNNING":
+        status = state.get("status") if isinstance(state, dict) else None
+        if not isinstance(state, dict) or state.get("ticket") != rec["name"] \
+                or status not in ("RUNNING", "DONE"):
             continue
+        if status == "DONE" and state.get("finish"):
+            continue  # already merged (or declined): an older merge answer must not come back
         run_id = state.get("run_id") or path.parent.name
         decisions = state.get("decisions")
         if not isinstance(decisions, dict):
             continue
-        for decision_id, decision in sorted(decisions.items()):
-            if isinstance(decision, dict) and decision.get("status") == "ANSWERED" \
-                    and not decision.get("consumed_by"):
-                return (f"[agent-kit] While this chat was closed, {run_id} {decision_id} was answered. "
-                        f"Run scheduler.py resume --run {run_id} and carry it out.")
-    return None
+        decision_ids = [decision_id for decision_id, decision in decisions.items()
+                        if isinstance(decision, dict) and decision.get("status") == "ANSWERED"
+                        and not decision.get("consumed_by")
+                        and (status == "RUNNING" or decision.get("kind") == "finish")]
+        decision_ids.sort(key=lambda decision_id: (
+            (0, int(decision_id[1:]), decision_id)
+            if re.fullmatch(r"D\d+", decision_id) else (1, 0, decision_id)))
+        if decision_ids:
+            waiting_runs.append((run_id, decision_ids))
+    if not waiting_runs:
+        return None
+    if len(waiting_runs) == 1 and len(waiting_runs[0][1]) == 1:
+        run_id, (decision_id,) = waiting_runs[0]
+        return (f"[agent-kit] While this chat was closed, {run_id} {decision_id} was answered. "
+                f"Run scheduler.py resume --run {run_id} and carry it out.")
+    messages = [f"{run_id} has answers waiting: {', '.join(decision_ids)}. "
+                f"Run scheduler.py resume --run {run_id} and carry them out."
+                for run_id, decision_ids in waiting_runs]
+    return "[agent-kit] While this chat was closed, " + " ".join(messages)
 
 
 def launch(ws: Path, cfg: dict, rec: dict, herdr, focus: bool) -> str:

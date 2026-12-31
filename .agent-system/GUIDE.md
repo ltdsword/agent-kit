@@ -135,6 +135,22 @@ existed, restart it once so `.claude/agents/scout.md` loads.
 
 ---
 
+## Ticket chats (optional)
+
+Ticket chats are off by default. Enable them with `agent-kit config --tickets=on`.
+
+1. In the workspace leader chat, write a brief with the goal, the user's decisions in their words, limits
+   and file links. Create it with `agent-kit ticket new "<KEY title>" --brief <file>`.
+2. The ticket's Claude chat reads the brief, then creates its run with
+   `python3 .agent-system/scheduler.py run create --ticket <KEY> --tasks <file>`. The run id can be
+   omitted. If another ticket already has a RUNNING run, wait and say so.
+3. Add later requests with `agent-kit ticket note <KEY> "..."`. Use `agent-kit ticket list` and the
+   ticket's `summary.md` to answer status questions without waking its chat; use
+   `agent-kit ticket open <KEY>` to focus or reopen an existing ticket.
+4. Hub decision answers for the run go to its ticket chat. Separate free-text prompts go to the leader. After a run's
+   merge decision is carried out, or when stuck, the ticket orchestrator updates `summary.md` and sends
+   the leader a short report.
+
 ## Part 4 - Submitting a coding task
 
 Type your request normally. Be specific about the outcome; Opus handles the rest. Example:
@@ -335,6 +351,10 @@ mode, commit the kit before the first run, since worktrees are created from a co
 | Worker finished but Opus says `ambiguous` | Report and git disagree; Opus will ask the worker to fix or inspect it |
 | Slot shows `BLOCKED` (dirty worktree) | Look in `worktrees/worker-N` in the workspace; keep/commit what matters; `worker-release` |
 | A run got stuck | `run status` / `resume`; close it with `run close --status BLOCKED --reason ...` |
+| Ticket chat is closed | A Hub answer is saved and the leader receives a reopen hint; run `agent-kit ticket open <KEY>` to resume it. |
+| Claude Code asks "Trust this folder?" | The first chat in a new workspace may stop at this prompt. Answer it in the chat, then type the line that `agent-kit` printed. |
+| Ticket name clash | Check `agent-kit ticket list`; reopen an existing ticket, or choose a distinct ticket key and name if Herdr uses that chat name in another workspace. |
+| Reopened ticket has no earlier chat history | Claude Code cleanup may have removed its transcript according to `cleanupPeriodDays` in the settings used by that session. Set it in your own Claude Code settings; if the transcript is gone, the chat starts from the ticket brief and summary. |
 | A Hub decision expired | Its deadline passed without an answer; ask Opus in chat or by Hub prompt to open a new decision |
 | Scout not available | Restart Claude once (new `.claude/agents/` directory) |
 

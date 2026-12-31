@@ -75,6 +75,10 @@ The connector selects a terminal in this order:
 If several chats of that kind match and neither of the first two choices is available, the connector holds the message
 instead of guessing.
 
+With ticket chats enabled, answers and replies attached to a ticket run go to the chat named by that run's
+ticket state. Separate free-text Hub prompts go to the workspace leader. If a ticket chat is closed, an
+answer is still saved and the leader receives a hint to reopen it with `agent-kit ticket open REF`.
+
 ## Troubleshooting
 
 | Problem | Cause | How to check | What to do |

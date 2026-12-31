@@ -360,6 +360,13 @@ the same). Use that only for repos you own.
   following its rules, and every step is logged.
 - `agent-kit` never writes into the repo and fails if the repo's `git status` changes while it runs.
 
+### Ticket chats
+
+Ticket chats are optional and off by default. When enabled, the workspace leader keeps a brief for each
+ticket and its Claude chat coordinates runs with the existing workers. Only one run can be RUNNING in
+the workspace. Hub decision answers for a ticket run go to its chat; separate free-text prompts go to
+the leader. See the steps and recovery notes in `.agent-system/GUIDE.md`.
+
 ---
 
 ## 4. agent-kit commands
@@ -381,7 +388,13 @@ agent-kit --help
 | `agent-kit update --folder=myrepo` | Bring `myrepo.workspace` up to the latest kit |
 | `agent-kit update` | Same, run from inside the workspace (a folder named `*.workspace` is taken as the workspace itself) or from inside the repo |
 | `agent-kit config --model-worker=gpt-6-sol --effort-worker=high` | Change a workspace's models (orchestrator, scout, worker); see "Choosing models" below |
+| `agent-kit config --tickets=on` / `agent-kit config --tickets=off` | Enable or disable ticket chats for this workspace |
 | `agent-kit config` | On a terminal: asks for each role (program → model → effort), picking from a numbered table |
+| `agent-kit ticket new "<KEY title>" [--brief FILE] [--no-start]` | Create a ticket and, unless `--no-start` is used, open its kept Claude chat |
+| `agent-kit ticket list [--json]` | List tickets and their run status without opening their chats |
+| `agent-kit ticket open REF` | Focus or reopen a ticket chat by key or full name |
+| `agent-kit ticket note REF TEXT` | Add a later change to the ticket brief and tell its open chat |
+| `agent-kit ticket tell leader TEXT` / `agent-kit ticket tell REF TEXT` | Send a message between the ticket chat and the leader |
 | `agent-kit config --show` / `--list` | Show the workspace's current roles / every known model |
 | `agent-kit start` | Open the workspace in the Herdr app and launch the orchestrator with its program, model and effort; legacy Herdr attaches as before |
 | `agent-kit continue [--session=ID] [--force]` | Restart the orchestrator with the current config in the workspace's last active chat |
@@ -609,7 +622,7 @@ Most of these are run by Claude as orchestrator. The ones marked **you** are mea
 
 | Command | What it does |
 |---|---|
-| `S run create --run R --tasks FILE [--base REF] [--request-id ID]` | Validate the 1-3 task DAG and create `agent/integration-R` |
+| `S run create [--run R] --tasks FILE [--base REF] [--request-id ID] [--ticket REF]` | Validate the 1-3 task DAG and create `agent/integration-R`; for a ticket run, `--run` may be omitted |
 | `S run close --run R --status BLOCKED\|FAILED --reason "..." --decision D<n>` | Close a run (needs your decision) |
 | `S research round --run R --evidence FILE [--question Q ...] [--summary S]` | Register a research dossier, written by Opus or the optional scout (max 3 rounds per request) |
 | `S research readiness --run R --status READY\|NOT_READY --preserve .. --contracts .. --interactions .. --testing .. --assumptions .. [--missing ..]` | Record the architecture-readiness gate; non-trivial tasks dispatch only after READY |
