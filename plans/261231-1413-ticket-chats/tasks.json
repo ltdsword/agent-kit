@@ -1,0 +1,72 @@
+{
+  "title": "Ticket chats",
+  "goal": "One kept orchestrator chat per ticket that the leader creates and that can be reopened; each decision answer reaches the chat that owns the run. Off by default.",
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Create, list and reopen ticket chats",
+      "summary": "New tickets.py and agent-kit ticket commands, the on/off setting, and a chat hook that never records a ticket chat as the leader.",
+      "depends_on": [],
+      "packet": "gen-tasks/tickets-chats-31-12-26.md",
+      "owned_paths": [
+        ".agent-system/tickets.py",
+        ".agent-system/kitstart.py",
+        ".agent-system/kitconfig.py",
+        ".agent-system/scripts/record-session.py",
+        ".agent-system/scripts/install.sh",
+        ".agent-system/tests/test_tickets.py"
+      ],
+      "acceptance": [
+        "Two tickets can be open at once; each keeps its own chat id, also after `/clear`.",
+        "No ticket chat ever changes `orchestrator.json` or is returned by `find_orchestrator`.",
+        "With the setting missing or off, start/continue/config behave exactly as before (existing tests unchanged and passing).",
+        "A chat is never started twice; a missing transcript starts a new chat from brief and summary."
+      ]
+    },
+    {
+      "id": "T2",
+      "title": "Send answers to the chat that owns the run",
+      "summary": "Runs can belong to a ticket; hub answers go to that ticket's chat, or to the leader with a reopen hint when it is closed.",
+      "depends_on": [],
+      "packet": "gen-tasks/tickets-routing-31-12-26.md",
+      "owned_paths": [
+        ".agent-system/scheduler.py",
+        ".agent-system/agentctl.py",
+        ".agent-system/tests/test_scheduler.py",
+        ".agent-system/tests/test_agentctl.py"
+      ],
+      "acceptance": [
+        "An answer for a ticket's run is typed only into that ticket's chat, or, if it is closed, reported to the leader; never into another ticket's chat.",
+        "Runs without a ticket and workspaces without tickets behave exactly as before (existing tests pass unchanged).",
+        "The answer itself is always recorded, whatever happens to the notice.",
+        "The connector stays connected while any ticket chat is live."
+      ]
+    },
+    {
+      "id": "T3",
+      "title": "Rules, docs and an end-to-end test",
+      "summary": "Instructions for leader and ticket orchestrators, user documentation and one test covering the whole flow.",
+      "depends_on": [
+        "T1",
+        "T2"
+      ],
+      "packet": "gen-tasks/tickets-rules-31-12-26.md",
+      "owned_paths": [
+        ".agent-system/templates/ORCHESTRATOR.section.md",
+        "README.md",
+        ".agent-system/README.md",
+        ".agent-system/GUIDE.md",
+        "docs/architecture.md",
+        "docs/flow.md",
+        "docs/agent-hub.md",
+        ".agent-system/tickets.py",
+        ".agent-system/tests/test_tickets_flow.py"
+      ],
+      "acceptance": [
+        "The rules tell both roles what to do without contradicting the existing orchestrator rules.",
+        "Every command and flag mentioned exists.",
+        "The flow test passes and fails if routing or the hook marker is broken."
+      ]
+    }
+  ]
+}
