@@ -4,7 +4,7 @@
  "tasks": [
   {
    "id": "T1",
-   "title": "agent-kit ticket done and the compact helper",
+   "title": "Ticket done and the compact helper",
    "summary": "New ticket done command: checks nothing is open, saves the summary, reports to the leader, then a background helper compacts the idle chat once and confirms it from the chat log.",
    "depends_on": [],
    "packet": "gen-tasks/compact-done-31-12-26.md",
@@ -18,7 +18,7 @@
   },
   {
    "id": "T2",
-   "title": "agent-kit stats --ticket",
+   "title": "Stats per ticket",
    "summary": "stats --ticket shows every run of a ticket, the work between runs, compacts and the total; a leader chat that only mentions a run is no longer counted as its orchestrator.",
    "depends_on": [],
    "packet": "gen-tasks/compact-stats-31-12-26.md",
