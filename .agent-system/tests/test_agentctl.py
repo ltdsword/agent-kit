@@ -1,5 +1,6 @@
 """Offline contract and lifecycle tests for the Agent Hub connector."""
 import hashlib
+import functools
 import json
 import os
 import shutil
@@ -767,6 +768,20 @@ class AgentCtlTests(Base):
         pruned = self.s.store.load("inbox")
         self.assertNotIn(first, pruned["decisions"])
         self.assertFalse((decisions_dir / f"{first}.md").exists())
+
+    def test_hub_sync_sends_an_answer_while_another_command_holds_the_lock(self):
+        self.s = self.new_scheduler()
+        did = self.s.inbox_ask("Question 1", "Choose.", ["A=Keep", "B=Change"], "A")["decision"]
+        self.s.decision_answer("inbox", did, "A", quote="A")
+        short_lock = functools.partialmethod(S.Store.lock, timeout=0)
+        with FakeBackend() as backend, self.s.store.lock(), mock.patch.object(S.Store, "lock", short_lock):
+            self.set_backend(backend)
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                self.assertEqual(AC.watch(self.ws, runner=self.fake_herdr(), sleep=lambda _: None,
+                                          no_orchestrator=True, max_loops=1), 0)
+        log = (self.ws / ".orchestrator" / "hub-connector.log").read_text()
+        self.assertIn("hello and sync complete", log)
+        self.assertNotIn("backend offline", log)
 
     def test_document_truncation_and_secret_path_refusal(self):
         large = self.ws / "large.md"

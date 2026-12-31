@@ -2914,35 +2914,41 @@ class Scheduler:
                 continue
         return expired_count
 
+    @staticmethod
+    def _old_inbox_decisions(state: dict) -> list[str]:
+        """Closed inbox decisions beyond the newest INBOX_DECISION_LIMIT."""
+        decisions = state.get("decisions", {})
+
+        def order(decision_item):
+            decision_id, decision = decision_item
+            created_at = decision.get("created_at")
+            try:
+                created = _dt.datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=_dt.timezone.utc)
+                created_key = created.timestamp()
+            except (TypeError, ValueError, OverflowError):
+                created_key = float("-inf")
+            number = int(decision_id[1:]) if re.fullmatch(r"D[0-9]+", decision_id) else -1
+            return created_key, number
+
+        ordered = sorted(decisions.items(), key=order)
+        return [decision_id for decision_id, decision in ordered[:-INBOX_DECISION_LIMIT]
+                if decision.get("status") not in ("PENDING", "OPEN")]
+
     def prune_inbox_decisions(self) -> int:
-        """Keep the latest 100 inbox decisions plus every still-open decision."""
+        """Keep the latest 100 inbox decisions plus every still-open decision.
+
+        The connector calls this on every sync, so look first and lock only when there is something to
+        remove: a merge holds the lock while its gate runs, and an answer must still reach the hub then."""
         state_path = self.store.state_path(INBOX_RUN_ID)
-        if not state_path.exists():
+        if not state_path.exists() or not self._old_inbox_decisions(self.store.load(INBOX_RUN_ID)):
             return 0
-        removed = []
         with self.store.lock():
             state = self.store.load(INBOX_RUN_ID)
-            decisions = state.get("decisions", {})
-
-            def order(decision_item):
-                decision_id, decision = decision_item
-                created_at = decision.get("created_at")
-                try:
-                    created = _dt.datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
-                    if created.tzinfo is None:
-                        created = created.replace(tzinfo=_dt.timezone.utc)
-                    created_key = created.timestamp()
-                except (TypeError, ValueError, OverflowError):
-                    created_key = float("-inf")
-                number = int(decision_id[1:]) if re.fullmatch(r"D[0-9]+", decision_id) else -1
-                return created_key, number
-
-            ordered = sorted(decisions.items(), key=order)
-            newest = {decision_id for decision_id, _ in ordered[-INBOX_DECISION_LIMIT:]}
-            for decision_id, decision in ordered:
-                if decision_id not in newest and decision.get("status") not in ("PENDING", "OPEN"):
-                    decisions.pop(decision_id, None)
-                    removed.append(decision_id)
+            removed = self._old_inbox_decisions(state)
+            for decision_id in removed:
+                state["decisions"].pop(decision_id, None)
             if removed:
                 self.store.save(state)
                 for decision_id in removed:
