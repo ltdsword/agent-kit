@@ -540,6 +540,32 @@ def validate_state(state: dict) -> None:
         raise SchedulerError("research.scout_rounds_used out of range")
 
 
+def ticket_records(ws: Path) -> list[dict]:
+    """Read the ticket records stored for a workspace, skipping invalid files."""
+    records = []
+    for path in (Path(ws) / ".orchestrator" / "tickets").glob("*/ticket.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if isinstance(record, dict) and isinstance(record.get("name"), str):
+            records.append(record)
+    return sorted(records, key=lambda record: record["name"])
+
+
+def find_ticket(ws: Path, ref: str) -> dict:
+    """Find a ticket by its full name or its key, case-insensitively."""
+    if not isinstance(ref, str):
+        raise SchedulerError("ticket reference must be a string")
+    for record in ticket_records(ws):
+        if record["name"] == ref:
+            return record
+        key = record.get("key")
+        if isinstance(key, str) and key.casefold() == ref.casefold():
+            return record
+    raise SchedulerError(f"unknown ticket {ref}")
+
+
 def refresh_readiness(state: dict) -> list[str]:
     """PENDING -> READY only when every dependency is MERGED *and* its post-merge check passed."""
     promoted = []
@@ -718,6 +744,18 @@ class Store:
         finally:
             if tmp.exists():
                 tmp.unlink()
+
+    def next_ticket_run_id(self, ticket: dict) -> str:
+        key, name = ticket.get("key"), ticket.get("name", "")
+        base = key.lower() if isinstance(key, str) and key else name[:34].rstrip("-")
+        highest = 0
+        pattern = re.compile(rf"{re.escape(base)}-(\d+)")
+        for run in self.list_runs():
+            run_id = run.get("run_id") if isinstance(run, dict) else None
+            match = pattern.fullmatch(run_id) if isinstance(run_id, str) else None
+            if match:
+                highest = max(highest, int(match.group(1)))
+        return f"{base}-{highest + 1}"
 
     def list_runs(self) -> list[dict]:
         runs = []
@@ -1417,7 +1455,8 @@ class Scheduler:
 
     # ---- run lifecycle
     def create_run(self, run_id: str, tasks: list, base: str = "HEAD", request_id: str | None = None,
-                   title=_UNSET, goal=_UNSET, plan_path: str | None = None) -> dict:
+                   title=_UNSET, goal=_UNSET, plan_path: str | None = None, ticket: str | None = None) -> dict:
+        ticket_record = find_ticket(self.workspace_root, ticket) if ticket is not None else None
         if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
             raise SchedulerError("run id must match ^[a-z0-9][a-z0-9-]{1,39}$")
         if title is not _UNSET and (not isinstance(title, str) or not 1 <= len(title) <= 80):
@@ -1489,6 +1528,8 @@ class Scheduler:
                             for wid in self.cfg["pool"]["slots"]},
                 "verify": None, "events": [],
             }
+            if ticket_record is not None:
+                state["ticket"] = ticket_record["name"]
             refresh_readiness(state)
             log_event(state, "run_created", base_sha=base_sha)
             (run_dir / "tasks.json").write_text(json.dumps({"tasks": tasks}, indent=2) + "\n")
@@ -3303,7 +3344,7 @@ class Scheduler:
     def status(self, run_id: str) -> dict:
         state = self.store.load(run_id)
         r = state["research"]
-        return {
+        result = {
             "run_id": run_id, "request_id": state["request_id"], "status": state["status"],
             "integration_branch": state["integration_branch"], "integration_sha": state["integration_sha"],
             "research": {k: r[k] for k in ("scout_rounds_used", "max_scout_rounds", "architecture_ready",
@@ -3318,6 +3359,9 @@ class Scheduler:
                           {"choice": (d.get("answer") or {}).get("choice")}
                           for did, d in state.get("decisions", {}).items()},
         }
+        if state.get("ticket"):
+            result["ticket"] = state["ticket"]
+        return result
 
     def pool_init(self) -> dict:
         root = self.worktree_root
@@ -3570,7 +3614,8 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="create / inspect / close runs")
     rs = run.add_subparsers(dest="action", required=True)
     c = rs.add_parser("create", help="validate the task DAG (1..limits.max_tasks_per_request) and create the integration worktree")
-    c.add_argument("--run", required=True)
+    c.add_argument("--run")
+    c.add_argument("--ticket", help="ticket key or full name (default: AGENT_KIT_TICKET)")
     c.add_argument("--tasks", required=True, type=Path,
                    help='JSON file: {"title": "...", "goal": "...", "tasks": [...]}')
     c.add_argument("--base", default="HEAD")
@@ -3791,6 +3836,11 @@ def main(argv=None) -> int:
             out = s.inbox_ask(a.title, a.question, a.option, a.recommend, a.note, a.deadline)
         elif a.cmd == "run":
             if a.action == "create":
+                ticket_ref = a.ticket if a.ticket is not None else os.environ.get("AGENT_KIT_TICKET") or None
+                ticket = find_ticket(workspace, ticket_ref) if ticket_ref is not None else None
+                if a.run is None and ticket is None:
+                    raise SchedulerError("--run is required")
+                run_id = a.run if a.run is not None else s.store.next_ticket_run_id(ticket)
                 data = json.loads(a.tasks.read_text())
                 required = ("title", "goal", "tasks")
                 if not isinstance(data, dict):
@@ -3799,8 +3849,9 @@ def main(argv=None) -> int:
                     missing = [key for key in required if key not in data]
                 if missing:
                     raise SchedulerError(f"run input missing keys: {', '.join(missing)}")
-                st = s.create_run(a.run, data["tasks"], a.base, a.request_id,
-                                  title=data["title"], goal=data["goal"], plan_path=a.plan)
+                st = s.create_run(run_id, data["tasks"], a.base, a.request_id,
+                                  title=data["title"], goal=data["goal"], plan_path=a.plan,
+                                  ticket=ticket["name"] if ticket else None)
                 out = s.status(st["run_id"])
             elif a.action == "status":
                 out = s.status(a.run)

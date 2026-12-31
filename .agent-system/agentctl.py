@@ -446,6 +446,49 @@ def _record_target(record: dict | None, fallback: str | None = None) -> str | No
     return record.get("name") or record.get("pane_id") or fallback
 
 
+def _run_ticket(ws: Path, run_id: str | None) -> dict | None:
+    if not isinstance(run_id, str):
+        return None
+    try:
+        ticket_name = S.Store(ws).load(run_id).get("ticket")
+    except Exception:
+        return None
+    if not isinstance(ticket_name, str):
+        return None
+    return next((ticket for ticket in S.ticket_records(ws) if ticket["name"] == ticket_name), None)
+
+
+def _ticket_record(ws: Path, ticket: dict, cfg: dict,
+                   runner=subprocess.run) -> tuple[dict | None, str, str | None, object | None]:
+    name = ticket.get("name") if isinstance(ticket, dict) else None
+    if not isinstance(name, str):
+        return None, "absent", None, None
+    backend = S.Hc(runner=runner)
+    try:
+        record, state = backend.agent_record(name)
+    except (S.SchedulerError, OSError, subprocess.TimeoutExpired):
+        record, state = None, "unknown"
+        backend = None
+    state = state if state in S.HUB_STATES else "unknown"
+    if record is not None and not isinstance(record, dict):
+        record = None
+        if state not in ("absent", "unknown"):
+            state = "unknown"
+    if isinstance(record, dict):
+        record = dict(record)
+        record["agent_status"] = state
+        if not record.get("name"):
+            record["name"] = name
+        cwd = record.get("cwd")
+        try:
+            same_workspace = not isinstance(cwd, str) or Path(cwd).resolve() == Path(ws).resolve()
+        except (OSError, ValueError, RuntimeError):
+            same_workspace = False
+        if not same_workspace:
+            return None, "absent", name, backend
+    return record, state, _record_target(record, name), backend
+
+
 def _herdr_record_for_workspace(name: str, workspace: Path, kind: str,
                                 runner=subprocess.run, backends=None) -> tuple[dict | None, str, str, object | None]:
     """Find a named orchestrator, then an unnamed matching agent in this workspace."""
@@ -454,10 +497,16 @@ def _herdr_record_for_workspace(name: str, workspace: Path, kind: str,
     record, state, backend = _herdr_record(name, runner, backends)
     if state != "absent":
         return record, state, _record_target(record, name), backend
+    workspace_tickets = S.ticket_records(workspace)
+    ticket_names = {ticket["name"] for ticket in workspace_tickets}
     terminal = _recorded_terminal(workspace)
     if terminal:  # the hc terminal the orchestrator's own SessionStart hook recorded
         record, terminal_state, backend = _herdr_record(terminal, runner, backends)
-        if terminal_state != "absent":
+        is_ticket_terminal = any(ticket.get("terminal") == terminal for ticket in workspace_tickets)
+        # A ticket's saved terminal can be missing or stale, so a readable name decides on its own.
+        is_ticket_record = (record.get("name") in ticket_names if isinstance(record, dict)
+                            else is_ticket_terminal)
+        if terminal_state != "absent" and not is_ticket_record:
             return record, terminal_state, _record_target(record, terminal), backend
     expected_cwd = str(workspace.resolve())
     matches = []
@@ -470,6 +519,8 @@ def _herdr_record_for_workspace(name: str, workspace: Path, kind: str,
             continue
         for agent in agents:
             if not isinstance(agent, dict) or agent.get("kind") != kind:
+                continue
+            if agent.get("name") in ticket_names:
                 continue
             cwd = agent.get("cwd")
             if not isinstance(cwd, str):
@@ -1294,10 +1345,29 @@ def _send_notice(backend, target: str, state: str, text: str, cfg: dict) -> None
         raise S.SchedulerError(f"hc send failed: {detail}")
 
 
-def _type_hub_notice(ws: Path, name: str, text: str, cfg: dict,
-                     runner=subprocess.run) -> tuple[bool, str | None]:
-    _, state, target, backend = _herdr_record_for_workspace(
+def _notice_target(ws: Path, name: str, text: str, cfg: dict, runner=subprocess.run,
+                   run_id: str | None = None, route_to_ticket: bool = False,
+                   answer: bool = True) -> tuple[str, dict | None, str, str, object | None]:
+    if route_to_ticket and isinstance(run_id, str):
+        ticket = _run_ticket(ws, run_id)
+        if ticket is not None:
+            record, state, target, backend = _ticket_record(ws, ticket, cfg, runner)
+            if state != "absent":
+                return text, record, state, target or ticket["name"], backend
+            reference = ticket.get("key") if isinstance(ticket.get("key"), str) and ticket.get("key") else ticket["name"]
+            saved = "the answer is saved" if answer else "the message was not delivered there"
+            text = (f"{text} The chat of ticket {reference} is closed; {saved}. Open it with: "
+                    f"agent-kit ticket open {reference}. Don't carry it out here.")
+    record, state, target, backend = _herdr_record_for_workspace(
         name, ws, cfg.get("orchestrator", {}).get("kind", "claude"), runner, _backends(ws, cfg, runner))
+    return text, record, state, target, backend
+
+
+def _type_hub_notice(ws: Path, name: str, text: str, cfg: dict,
+                     runner=subprocess.run, run_id: str | None = None,
+                     route_to_ticket: bool = False, answer: bool = True) -> tuple[bool, str | None]:
+    text, _, state, target, backend = _notice_target(
+        ws, name, text, cfg, runner, run_id, route_to_ticket, answer)
     if not _deliverable(state, backend):
         return False, HUB_HELD_REASON
     _send_notice(backend, target, state, scrub(text), cfg)
@@ -1417,12 +1487,15 @@ def _deliver_command(ws: Path, cfg: dict, name: str, runner, client: HubClient,
         except OSError as error:
             log_action(ws, f"hub command log unavailable: {error}")
         try:
-            delivered, _ = _type_hub_notice(ws, name, notice, cfg, runner)
+            delivered, _ = _type_hub_notice(ws, name, notice, cfg, runner,
+                                            run_id=command.get("run_id"), route_to_ticket=True)
             if not delivered:
-                notice_retries.append(_new_delivery_schedule(command_id, notice, clock()))
+                notice_retries.append(_new_delivery_schedule(
+                    command_id, notice, clock(), run_id=command.get("run_id"), route_to_ticket=True, answer=True))
         except Exception as error:
             log_action(ws, f"answer notice will retry locally: {_short_reason(error)}")
-            notice_retries.append(_new_delivery_schedule(command_id, notice, clock()))
+            notice_retries.append(_new_delivery_schedule(
+                command_id, notice, clock(), run_id=command.get("run_id"), route_to_ticket=True, answer=True))
         _ack_command(client, command_id, "DELIVERED")
         return
 
@@ -1432,14 +1505,15 @@ def _deliver_command(ws: Path, cfg: dict, name: str, runner, client: HubClient,
         _ack_command(client, command_id, "FAILED", _short_reason(error))
         return
     try:
-        _, state, target, backend = _herdr_record_for_workspace(
-            name, ws, cfg.get("orchestrator", {}).get("kind", "claude"), runner, _backends(ws, cfg, runner))
+        target_notice, _, state, target, backend = _notice_target(
+            ws, name, notice, cfg, runner, command.get("run_id"), command["type"] == "reply", answer=False)
     except Exception as error:
         _ack_command(client, command_id, "FAILED", _short_reason(error))
         return
     if not _deliverable(state, backend):
         log_action(ws, f"hub command {command_id} held: orchestrator {name} is {state}")
-        command_retries[command_id] = _new_delivery_schedule(command_id, notice, clock(), command=command)
+        command_retries[command_id] = _new_delivery_schedule(
+            command_id, notice, clock(), command=command, run_id=command.get("run_id"))
         _ack_command(client, command_id, "HELD", HUB_HELD_REASON)
         return
     try:
@@ -1448,7 +1522,7 @@ def _deliver_command(ws: Path, cfg: dict, name: str, runner, client: HubClient,
         _ack_command(client, command_id, "FAILED", _short_reason(error))
         return
     try:
-        _send_notice(backend, target, state, notice, cfg)
+        _send_notice(backend, target, state, scrub(target_notice), cfg)
     except Exception as error:
         reason = _short_reason(error)
         try:
@@ -1473,7 +1547,9 @@ def _retry_hub_notices(ws: Path, name: str, cfg: dict, runner,
             remaining.append(item)
             continue
         try:
-            delivered, _ = _type_hub_notice(ws, name, notice, cfg, runner)
+            delivered, _ = _type_hub_notice(
+                ws, name, notice, cfg, runner, run_id=item.get("run_id"),
+                route_to_ticket=item.get("route_to_ticket", False), answer=item.get("answer", True))
         except Exception as error:
             log_action(ws, f"answer notice retry failed for {command_id}: {_short_reason(error)}")
             delivered = False
@@ -1500,17 +1576,17 @@ def _retry_hub_commands(ws: Path, name: str, cfg: dict, runner, client: HubClien
             continue
         if now_mono < item["next_at"]:
             continue
+        command = item["command"]
         try:
-            _, state, target, backend = _herdr_record_for_workspace(
-                name, ws, cfg.get("orchestrator", {}).get("kind", "claude"), runner,
-                _backends(ws, cfg, runner))
+            notice, _, state, target, backend = _notice_target(
+                ws, name, item["notice"], cfg, runner, item.get("run_id"),
+                "run_id" in item and command.get("type") == "reply", answer=False)
             if not _deliverable(state, backend):
                 log_action(ws, f"hub command {command_id} still held: orchestrator {name} is {state}")
                 _advance_delivery_schedule(item)
                 continue
-            command = item["command"]
             _append_hub_log(ws, command, records)
-            _send_notice(backend, target, state, item["notice"], cfg)
+            _send_notice(backend, target, state, scrub(notice), cfg)
         except Exception as error:
             reason = _short_reason(error)
             try:
@@ -1667,10 +1743,19 @@ def watch(ws: Path, interval=5, no_orchestrator=False, runner=subprocess.run, sl
                 if orch_state not in ("absent", "unknown"):
                     gone_count = 0
                 else:
-                    gone_count += 1
-                    if gone_count >= 2:
-                        reason = "orchestrator_gone"
-                        break
+                    ticket_live = False
+                    for ticket in S.ticket_records(ws):
+                        _, ticket_state, _, _ = _ticket_record(ws, ticket, cfg, runner)
+                        if ticket_state not in ("absent", "unknown"):
+                            ticket_live = True
+                            break
+                    if ticket_live:
+                        gone_count = 0
+                    else:
+                        gone_count += 1
+                        if gone_count >= 2:
+                            reason = "orchestrator_gone"
+                            break
             if not connected:
                 try:
                     connect_and_sync()

@@ -224,6 +224,46 @@ class AgentCtlTests(Base):
 
         return runner, calls
 
+    def add_ticket(self, name, key=None, terminal=None):
+        path = self.ws / ".orchestrator" / "tickets" / name / "ticket.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ticket = {"name": name, "key": key}
+        if terminal is not None:
+            ticket["terminal"] = terminal
+        path.write_text(json.dumps(ticket))
+        return path
+
+    def ticket_hc_runner(self, terminals, calls):
+        def runner(args, **kwargs):
+            args = list(args)
+            calls.append(args)
+            if args[:2] == ["hc", "get"]:
+                name = args[2]
+                terminal = terminals.get(name)
+                if not terminal or not terminal.get("present", True):
+                    error = {"error": {"kind": "not_found", "message": f"no terminal {name}"}}
+                    return subprocess.CompletedProcess(args, 3, "", json.dumps(error))
+                if terminal.get("state") == "unknown":
+                    return subprocess.CompletedProcess(args, 1, "not json", "")
+                status = {"app": "claude-code"}
+                if terminal.get("state") is not None:
+                    status["state"] = terminal["state"]
+                raw = {"address": name, "name": name, "cwd": terminal.get("cwd", str(self.ws.resolve())),
+                       "state": "live", "status": status,
+                       "foreground": {"name": "claude"}, "labels": {}}
+                return subprocess.CompletedProcess(args, 0, json.dumps(raw), "")
+            if args[:2] == ["hc", "ls"]:
+                live = [{"address": name, "state": "live"} for name, terminal in terminals.items()
+                        if terminal.get("present", True)]
+                return subprocess.CompletedProcess(args, 0, json.dumps({"terminals": live}), "")
+            if args[:2] == ["hc", "send"]:
+                terminal = terminals.get(args[2])
+                if terminal:
+                    terminal["state"] = "working"
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return subprocess.CompletedProcess(args, 1, "", "unsupported command")
+        return runner
+
     @staticmethod
     def command(command_id, kind, body, run_id="r1", decision_id="D3", by="alice", created_at="2026-10-29T00:00:00Z"):
         return {"id": command_id, "type": kind, "run_id": run_id, "decision_id": decision_id,
@@ -980,6 +1020,233 @@ class AgentCtlTests(Base):
         self.assertEqual(notices, [])
         self.assertEqual(commands, {})
 
+    def test_ticket_answer_and_question_reply_reach_the_owning_chat(self):
+        self.sample_run()
+        self.add_ticket("ticket-a", "ABC-12")
+        state = self.s.store.load("r1")
+        state["ticket"] = "ticket-a"
+        self.s.store.save(state)
+        question_id = self.s.decision_ask(
+            "r1", "question", "Question", "Choose.", ["A=Yes", "B=No"], task="T1", recommend="A")["decision"]
+        self.cfg["herdr"]["backend"] = "hc"
+        calls = []
+        runner = self.ticket_hc_runner({"ticket-a": {"state": "working"}}, calls)
+
+        class Client:
+            def __init__(self):
+                self.acks = []
+
+            def ack_command(self, command_id, status, reason=None):
+                self.acks.append((status, reason))
+
+        client, records, notices, retries = Client(), {}, [], {}
+        answer = self.command("cmd_ticket_answer_0001", "answer", {"choice": "A"})
+        reply = self.command("cmd_ticket_reply_0001", "reply", {"text": "Yes"}, decision_id=question_id)
+        for command in (answer, reply):
+            AC._deliver_command(self.ws, self.cfg, "orch-repo", runner, client, command,
+                                records, notices, retries, lambda: 0)
+        sends = [call for call in calls if call[:2] == ["hc", "send"]]
+        self.assertEqual([call[2] for call in sends], ["ticket-a", "ticket-a"])
+        self.assertEqual(client.acks, [("DELIVERED", None), ("DELIVERED", None)])
+
+    def test_two_ticket_runs_deliver_to_their_own_chats(self):
+        self.sample_run()
+        self.add_ticket("ticket-a", "ABC-12")
+        self.add_ticket("ticket-b", "ABC-13")
+        state = self.s.store.load("r1")
+        state.update(ticket="ticket-a", status="FAILED")
+        self.s.store.save(state)
+        self.s.create_run("r2", [self.task("T2", trivial=True)], ticket="ABC-13")
+        decision_id = self.s.decision_ask("r2", "question", "Run?", "Allow?",
+                                          ["A=Allow", "B=Decline"], task="T2", recommend="A")["decision"]
+        self.cfg["herdr"]["backend"] = "hc"
+        calls = []
+        runner = self.ticket_hc_runner({"ticket-a": {"state": "working"},
+                                        "ticket-b": {"state": "working"}}, calls)
+
+        class Client:
+            def __init__(self):
+                self.acks = []
+
+            def ack_command(self, command_id, status, reason=None):
+                self.acks.append((status, reason))
+
+        client, records, notices, retries = Client(), {}, [], {}
+        commands = (self.command("cmd_ticket_a_answer_01", "answer", {"choice": "A"}),
+                    self.command("cmd_ticket_b_answer_01", "answer", {"choice": "A"},
+                                 run_id="r2", decision_id=decision_id))
+        for command in commands:
+            AC._deliver_command(self.ws, self.cfg, "orch-repo", runner, client, command,
+                                records, notices, retries, lambda: 0)
+        sends = [call for call in calls if call[:2] == ["hc", "send"]]
+        self.assertEqual([call[2] for call in sends], ["ticket-a", "ticket-b"])
+        self.assertEqual(client.acks, [("DELIVERED", None), ("DELIVERED", None)])
+
+    def test_closed_ticket_answer_is_reported_to_leader(self):
+        self.sample_run()
+        self.add_ticket("ticket-a", "ABC-12")
+        state = self.s.store.load("r1")
+        state["ticket"] = "ticket-a"
+        self.s.store.save(state)
+        self.cfg["herdr"]["backend"] = "hc"
+        calls = []
+        runner = self.ticket_hc_runner({"orch-repo": {"state": "working"},
+                                        "ticket-a": {"state": "working", "present": False}}, calls)
+
+        class Client:
+            def __init__(self):
+                self.acks = []
+
+            def ack_command(self, command_id, status, reason=None):
+                self.acks.append((status, reason))
+
+        client = Client()
+        command = self.command("cmd_ticket_closed_answer_1", "answer", {"choice": "A"})
+        AC._deliver_command(self.ws, self.cfg, "orch-repo", runner, client, command, {}, [], {}, lambda: 0)
+        sends = [call for call in calls if call[:2] == ["hc", "send"]]
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0][2], "orch-repo")
+        self.assertIn("The chat of ticket ABC-12 is closed; the answer is saved.", sends[0][3])
+        self.assertIn("agent-kit ticket open ABC-12. Don't carry it out here.", sends[0][3])
+        self.assertEqual(client.acks, [("DELIVERED", None)])
+
+    def test_closed_non_answer_reply_says_message_was_not_delivered(self):
+        self.sample_run()
+        self.add_ticket("ticket-a", "ABC-12")
+        state = self.s.store.load("r1")
+        state["ticket"] = "ticket-a"
+        self.s.store.save(state)
+        self.cfg["herdr"]["backend"] = "hc"
+        calls = []
+        runner = self.ticket_hc_runner({"orch-repo": {"state": "working"},
+                                        "ticket-a": {"state": "working", "present": False}}, calls)
+
+        class Client:
+            def __init__(self):
+                self.acks = []
+
+            def ack_command(self, command_id, status, reason=None):
+                self.acks.append((status, reason))
+
+        client = Client()
+        command = self.command("cmd_ticket_closed_reply_1", "reply", {"text": "Please inspect"})
+        AC._deliver_command(self.ws, self.cfg, "orch-repo", runner, client, command, {}, [], {}, lambda: 0)
+        send = next(call for call in calls if call[:2] == ["hc", "send"])
+        self.assertEqual(send[2], "orch-repo")
+        self.assertIn("the message was not delivered there", send[3])
+        self.assertNotIn("the answer is saved", send[3])
+
+    def test_ticket_target_is_rechecked_after_chat_closes_between_retries(self):
+        self.sample_run()
+        self.add_ticket("ticket-a", "ABC-12")
+        state = self.s.store.load("r1")
+        state["ticket"] = "ticket-a"
+        self.s.store.save(state)
+        self.cfg["herdr"]["backend"] = "hc"
+        calls = []
+        terminals = {"orch-repo": {"state": "working"}, "ticket-a": {"state": "blocked"}}
+        runner = self.ticket_hc_runner(terminals, calls)
+
+        class Client:
+            def __init__(self):
+                self.acks = []
+
+            def ack_command(self, command_id, status, reason=None):
+                self.acks.append((status, reason))
+
+        client, notices = Client(), []
+        command = self.command("cmd_ticket_retry_close_1", "answer", {"choice": "A"})
+        AC._deliver_command(self.ws, self.cfg, "orch-repo", runner, client, command, {}, notices, {}, lambda: 0)
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]["run_id"], "r1")
+        terminals["ticket-a"]["present"] = False
+        AC._retry_hub_notices(self.ws, "orch-repo", self.cfg, runner, notices, lambda: 1)
+        send = next(call for call in calls if call[:2] == ["hc", "send"])
+        self.assertEqual(send[2], "orch-repo")
+        self.assertIn("the answer is saved", send[3])
+        self.assertEqual(notices, [])
+        self.assertEqual(client.acks, [("DELIVERED", None)])
+
+    def test_unknown_ticket_target_retries_without_sending_to_leader(self):
+        self.sample_run()
+        self.add_ticket("ticket-a", "ABC-12")
+        state = self.s.store.load("r1")
+        state["ticket"] = "ticket-a"
+        self.s.store.save(state)
+        self.cfg["herdr"]["backend"] = "hc"
+        calls = []
+        runner = self.ticket_hc_runner({"orch-repo": {"state": "working"},
+                                        "ticket-a": {"state": "unknown"}}, calls)
+
+        class Client:
+            def __init__(self):
+                self.acks = []
+
+            def ack_command(self, command_id, status, reason=None):
+                self.acks.append((status, reason))
+
+        client, notices = Client(), []
+        command = self.command("cmd_ticket_unknown_1", "answer", {"choice": "A"})
+        AC._deliver_command(self.ws, self.cfg, "orch-repo", runner, client, command, {}, notices, {}, lambda: 0)
+        AC._retry_hub_notices(self.ws, "orch-repo", self.cfg, runner, notices, lambda: 1)
+        self.assertEqual(len(notices), 1)
+        self.assertFalse(any(call[:2] == ["hc", "send"] for call in calls))
+        self.assertEqual(client.acks, [("DELIVERED", None)])
+
+    def test_ticket_terminal_from_another_workspace_is_treated_as_closed(self):
+        self.sample_run()
+        self.add_ticket("ticket-a", "ABC-12")
+        state = self.s.store.load("r1")
+        state["ticket"] = "ticket-a"
+        self.s.store.save(state)
+        self.cfg["herdr"]["backend"] = "hc"
+        other = Path(self.tmp.name) / "other-workspace"
+        calls = []
+        runner = self.ticket_hc_runner({"orch-repo": {"state": "working"},
+                                        "ticket-a": {"state": None, "cwd": str(other)}}, calls)
+
+        class Client:
+            def ack_command(self, command_id, status, reason=None):
+                pass
+
+        command = self.command("cmd_ticket_other_workspace_1", "answer", {"choice": "A"})
+        AC._deliver_command(self.ws, self.cfg, "orch-repo", runner, Client(), command, {}, [], {}, lambda: 0)
+        send = next(call for call in calls if call[:2] == ["hc", "send"])
+        self.assertEqual(send[2], "orch-repo")
+        self.assertIn("The chat of ticket ABC-12 is closed", send[3])
+
+    def test_workspace_cwd_fallback_ignores_ticket_chat(self):
+        self.add_ticket("ticket-a", "ABC-12", "ticket-a")
+        (self.ws / ".orchestrator" / "orchestrator.json").write_text(json.dumps({"terminal": "ticket-a"}))
+        self.cfg["herdr"]["backend"] = "hc"
+        calls = []
+        runner = self.ticket_hc_runner({"ticket-a": {"state": "working"}}, calls)
+        record, state, target, _ = AC._herdr_record_for_workspace("orch-repo", self.ws, "claude", runner)
+        self.assertIsNone(record)
+        self.assertEqual((state, target), ("absent", "orch-repo"))
+
+    def test_unknown_recorded_ticket_terminal_is_not_used_as_leader(self):
+        self.add_ticket("ticket-a", "ABC-12", "ticket-a")
+        (self.ws / ".orchestrator" / "orchestrator.json").write_text(json.dumps({"terminal": "ticket-a"}))
+        self.cfg["herdr"]["backend"] = "hc"
+        calls = []
+        runner = self.ticket_hc_runner({"ticket-a": {"state": "unknown"}}, calls)
+        record, state, target, _ = AC._herdr_record_for_workspace("orch-repo", self.ws, "claude", runner)
+        self.assertIsNone(record)
+        self.assertEqual((state, target), ("absent", "orch-repo"))
+
+    def test_ticket_chat_is_not_the_leader_when_its_saved_terminal_is_missing_or_stale(self):
+        (self.ws / ".orchestrator").mkdir(exist_ok=True)
+        (self.ws / ".orchestrator" / "orchestrator.json").write_text(json.dumps({"terminal": "ticket-a"}))
+        self.cfg["herdr"]["backend"] = "hc"
+        for saved in (None, "t-old"):
+            with self.subTest(saved=saved):
+                self.add_ticket("ticket-a", "ABC-12", saved)
+                runner = self.ticket_hc_runner({"ticket-a": {"state": "working"}}, [])
+                record, state, target, _ = AC._herdr_record_for_workspace("orch-repo", self.ws, "claude", runner)
+                self.assertIsNone(record)
+                self.assertEqual((state, target), ("absent", "orch-repo"))
+
     def test_blocked_hc_prompt_stays_held(self):
         class Client:
             def __init__(self):
@@ -1275,6 +1542,58 @@ class AgentCtlTests(Base):
                 code = AC.watch(self.ws, runner=runner, sleep=lambda _: None, max_loops=4)
         self.assertEqual(code, 0)
         goodbye = [r["body"] for r in backend.requests if r["path"].endswith("/goodbye")]
+        self.assertEqual(goodbye[0]["reason"], "orchestrator_gone")
+
+    def test_watch_stays_for_live_ticket_chat_then_ends_after_it_closes(self):
+        self.sample_run()
+        self.add_ticket("ticket-a", "ABC-12")
+        self.cfg["herdr"]["backend"] = "hc"
+        command = self.command("cmd_aaaaaaaaaaaaaaaa", "prompt", {"text": "Check this"},
+                               run_id=None, decision_id=None)
+        terminals = {"ticket-a": {"state": "working"}}
+        calls = []
+        runner = self.ticket_hc_runner(terminals, calls)
+        sleeps = {"count": 0}
+
+        def sleep(_):
+            sleeps["count"] += 1
+            if sleeps["count"] == 2:
+                terminals["ticket-a"]["present"] = False
+
+        with FakeBackend(commands=[command]) as backend:
+            self.set_backend(backend)
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = AC.watch(self.ws, runner=runner, sleep=sleep, max_loops=6)
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(sleeps["count"], 3)
+        self.assertTrue(backend.acks)
+        self.assertTrue(all(ack["body"]["status"] == "HELD" for ack in backend.acks))
+        self.assertFalse(any(call[:2] == ["hc", "send"] for call in calls))
+        goodbye = [request["body"] for request in backend.requests if request["path"].endswith("/goodbye")]
+        self.assertEqual(goodbye[0]["reason"], "orchestrator_gone")
+
+    def test_watch_stays_for_ticket_when_leader_state_is_unknown_then_ends_after_close(self):
+        self.sample_run()
+        self.add_ticket("ticket-a", "ABC-12")
+        self.cfg["herdr"]["backend"] = "hc"
+        leader_name = AC.kitstart.agent_name(S.project_root_for(self.ws, self.cfg).name)
+        terminals = {leader_name: {"state": None}, "ticket-a": {"state": "working"}}
+        calls = []
+        runner = self.ticket_hc_runner(terminals, calls)
+        sleeps = {"count": 0}
+
+        def sleep(_):
+            sleeps["count"] += 1
+            if sleeps["count"] == 2:
+                terminals["ticket-a"]["present"] = False
+
+        with FakeBackend() as backend:
+            self.set_backend(backend)
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                code = AC.watch(self.ws, runner=runner, sleep=sleep, max_loops=6)
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(sleeps["count"], 3)
+        goodbye = [request["body"] for request in backend.requests if request["path"].endswith("/goodbye")]
         self.assertEqual(goodbye[0]["reason"], "orchestrator_gone")
 
     def test_process_command_reads_linux_proc_cmdline(self):

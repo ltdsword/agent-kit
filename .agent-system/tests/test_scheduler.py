@@ -11,7 +11,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -237,9 +237,82 @@ class Base(unittest.TestCase):
 
 
 class TestDag(Base):
+    def add_ticket(self, name="abc-12-sample", key="ABC-12"):
+        path = self.repo / ".orchestrator" / "tickets" / name / "ticket.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"name": name, "key": key}))
+        return path
+
     def test_create_run_stores_plan_path(self):
         self.s.create_run("r1", [self.task("T1", trivial=True)], plan_path="plans/example/plan.md")
         self.assertEqual(self.s.store.load("r1")["plan_path"], "plans/example/plan.md")
+
+    def test_create_run_stores_ticket_and_status(self):
+        self.add_ticket()
+        state = self.s.create_run("r1", [self.task("T1", trivial=True)], ticket="abc-12")
+        self.assertEqual(state["ticket"], "abc-12-sample")
+        self.assertEqual(self.s.status("r1")["ticket"], "abc-12-sample")
+
+    def test_create_run_without_ticket_keeps_ticket_key_absent(self):
+        state = self.s.create_run("r1", [self.task("T1", trivial=True)])
+        self.assertNotIn("ticket", state)
+
+    def test_create_run_refuses_unknown_ticket(self):
+        with self.assertRaisesRegex(S.SchedulerError, "unknown ticket ABC-12"):
+            self.s.create_run("r1", [self.task("T1", trivial=True)], ticket="ABC-12")
+        self.assertFalse(self.s.store.state_path("r1").exists())
+
+    def test_ticket_records_skip_invalid_files_and_sort_by_name(self):
+        root = self.repo / ".orchestrator" / "tickets"
+        for folder, content in (("z", {"name": "z"}), ("a", {"name": "a"}),
+                                ("missing-name", {"key": "ABC-12"}), ("not-object", ["bad"])):
+            path = root / folder / "ticket.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(content))
+        unreadable = root / "unreadable" / "ticket.json"
+        unreadable.parent.mkdir(parents=True, exist_ok=True)
+        unreadable.write_text("{")
+        self.assertEqual([ticket["name"] for ticket in S.ticket_records(self.repo)], ["a", "z"])
+
+    def test_next_ticket_run_id_uses_highest_number_with_gaps_and_tens(self):
+        for run_id in ("abc-12-1", "abc-12-3", "abc-12-9", "abc-12-10", "abc-12-other"):
+            path = self.s.store.state_path(run_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"run_id": run_id, "status": "FAILED"}))
+        self.assertEqual(self.s.store.next_ticket_run_id({"name": "abc-12-sample", "key": "ABC-12"}),
+                         "abc-12-11")
+
+    def test_next_ticket_run_id_truncates_long_name_without_trailing_dash(self):
+        run_id = self.s.store.next_ticket_run_id({"name": "a" * 33 + "-sample", "key": None})
+        self.assertEqual(run_id, "a" * 33 + "-1")
+        self.assertRegex(run_id, S.RUN_ID_RE)
+
+    def test_run_create_uses_ticket_environment_default(self):
+        system = self.repo / ".agent-system"
+        system.mkdir(exist_ok=True)
+        (system / "config.json").write_text(json.dumps(self.cfg))
+        self.add_ticket()
+        tasks_file = Path(self.tmp.name) / "run-input.json"
+        tasks_file.write_text(json.dumps({"title": "Run", "goal": "Goal", "tasks": [self.task("T1", trivial=True)]}))
+        output = StringIO()
+        with mock.patch.dict(os.environ, {"AGENT_KIT_TICKET": "abc-12"}), redirect_stdout(output):
+            code = S.main(["--workspace-root", str(self.repo), "--json", "run", "create",
+                           "--tasks", str(tasks_file)])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output.getvalue())["ticket"], "abc-12-sample")
+        self.assertTrue(self.s.store.state_path("abc-12-1").exists())
+
+    def test_run_create_still_requires_run_without_ticket(self):
+        system = self.repo / ".agent-system"
+        system.mkdir(exist_ok=True)
+        (system / "config.json").write_text(json.dumps(self.cfg))
+        tasks_file = Path(self.tmp.name) / "run-input.json"
+        tasks_file.write_text("{}")
+        error = StringIO()
+        with mock.patch.dict(os.environ, {"AGENT_KIT_TICKET": ""}), redirect_stderr(error):
+            code = S.main(["--workspace-root", str(self.repo), "run", "create", "--tasks", str(tasks_file)])
+        self.assertEqual(code, 1)
+        self.assertIn("--run is required", error.getvalue())
 
     def test_run_create_requires_task_sources_committed_at_base(self):
         packet = self.repo / "packets" / "T1.md"
