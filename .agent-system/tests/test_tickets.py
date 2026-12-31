@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -529,6 +530,419 @@ class TicketTests(unittest.TestCase):
                                 env={**os.environ, "TICKET_ARGS_FILE": str(capture)})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(capture.read_text()), ["--workspace", str(self.ws), *args])
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0
+        self.slept = []
+        self.on_sleep = None
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+        if self.on_sleep:
+            self.on_sleep()
+
+
+class CompactRunner:
+    def __init__(self, workspace, name, transcript):
+        self.workspace = str(workspace.resolve())
+        self.name = name
+        self.transcript = Path(transcript) if transcript else None
+        self.calls = []
+        self.states = ["idle"]
+        self.reads = ["❯"]
+        self.state_index = 0
+        self.read_index = 0
+        self.sent = []
+        self.send_status = 0
+        self.write_boundary = True
+
+    def __call__(self, argv, **kwargs):
+        args = list(argv)
+        self.calls.append((args, kwargs))
+        if args[:2] == ["hc-test", "get"]:
+            state = self.states[min(self.state_index, len(self.states) - 1)]
+            self.state_index += 1
+            raw = {"address": self.name, "name": self.name, "cwd": self.workspace,
+                   "state": "live", "status": {"app": "claude-code", "state": state},
+                   "foreground": {"name": "claude"}, "labels": {}}
+            return subprocess.CompletedProcess(args, 0, json.dumps(raw), "")
+        if args[:2] == ["hc-test", "read"]:
+            value = self.reads[min(self.read_index, len(self.reads) - 1)]
+            self.read_index += 1
+            return subprocess.CompletedProcess(args, 0, value, "")
+        if args[:2] == ["hc-test", "send"]:
+            self.sent.append(args)
+            if self.write_boundary and self.transcript:
+                with self.transcript.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"type": "system", "subtype": "compact_boundary",
+                                             "compactMetadata": {"preTokens": 85000,
+                                                                 "postTokens": 24000}}) + "\n")
+            return subprocess.CompletedProcess(args, self.send_status, "", "send failed")
+        return subprocess.CompletedProcess(args, 1, "", "unsupported command")
+
+
+class TicketCompletionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ws = Path(self.tmp.name) / "repo.workspace"
+        (self.ws / ".agent-system").mkdir(parents=True)
+        (self.ws / ".orchestrator").mkdir()
+        self.cfg = copy.deepcopy(CONFIG)
+        self.config_path = self.ws / ".agent-system" / "config.json"
+        self.config_path.write_text(json.dumps(self.cfg), encoding="utf-8")
+        self.h = FakeHc()
+
+    def call(self, args, herdr=None, env=None):
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr), \
+                mock.patch.object(T.KS, "start_connector"):
+            code = T.main(["--workspace", str(self.ws), *args], herdr=herdr or self.h, env=env or {})
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def make_ticket(self, title="ABC-12 Sample feature", session_id="ticket-session", transcript=None):
+        key, name = T.parse(title)
+        folder = T.ticket_dir(self.ws, name)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "brief.md").write_text(f"# {title}\n", encoding="utf-8")
+        rec = {"schema_version": 1, "name": name, "key": key, "title": title,
+               "kind": "claude", "backend": "hc", "session_id": session_id,
+               "transcript": str(transcript) if transcript else None, "terminal": None,
+               "created_at": "now", "updated_at": "now"}
+        T.save(self.ws, rec)
+        return rec
+
+    def make_run(self, rec, run_id="run-1", status="DONE", finish=None, decisions=None, created="2026-12-31"):
+        folder = self.ws / ".orchestrator" / "runs" / run_id
+        folder.mkdir(parents=True, exist_ok=True)
+        state = {"run_id": run_id, "ticket": rec["name"], "status": status,
+                 "created_at": created, "decisions": decisions or {}}
+        if finish is not None:
+            state["finish"] = {"result": finish}
+        (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        return folder / "state.json"
+
+    def summary_file(self, text="Finished summary\n"):
+        path = Path(self.tmp.name) / "summary-input.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_done_refuses_each_blocker_without_writing_ticket_files(self):
+        cases = [
+            ("ABC-12 No run", None, "no run"),
+            ("ABC-13 Running", {"status": "RUNNING"}, "RUNNING"),
+            ("ABC-14 Unfinished", {"status": "DONE"}, "merge decision"),
+            ("ABC-15 Pending", {"status": "BLOCKED", "decisions": {
+                "D1": {"status": "PENDING", "kind": "question"}}}, "D1"),
+            ("ABC-16 Answered", {"status": "BLOCKED", "decisions": {
+                "D2": {"status": "ANSWERED", "kind": "finish", "consumed_by": None}}}, "D2"),
+        ]
+        source = self.summary_file()
+        for title, state, reason in cases:
+            with self.subTest(title=title):
+                rec = self.make_ticket(title)
+                ticket_path = T.ticket_dir(self.ws, rec["name"]) / "ticket.json"
+                before = ticket_path.read_bytes()
+                if state is not None:
+                    self.make_run(rec, run_id=f"run-{rec['key']}", status=state["status"],
+                                  finish=state.get("finish"), decisions=state.get("decisions"))
+                code, _, err = self.call(["done", rec["name"], "--summary", str(source)], env={})
+                self.assertEqual(code, 1)
+                self.assertIn(reason, err)
+                self.assertEqual(ticket_path.read_bytes(), before)
+                folder = T.ticket_dir(self.ws, rec["name"])
+                self.assertFalse((folder / "summary.md").exists())
+                self.assertFalse((folder / "done.json").exists())
+
+    def test_done_ignores_unreadable_run_states_and_answered_questions(self):
+        rec = self.make_ticket()
+        bad = self.ws / ".orchestrator" / "runs" / "bad" / "state.json"
+        bad.parent.mkdir(parents=True)
+        bad.write_bytes(b"\xff\xfe")
+        self.make_run(rec, status="DONE", finish="merged", decisions={
+            "D1": {"status": "ANSWERED", "kind": "question", "consumed_by": None},
+            "D2": {"status": "ANSWERED", "kind": "finish", "consumed_by": None}})
+        self.h.set_agent(rec["name"], self.ws, state="idle")
+        leader = KS.plan(self.ws, self.cfg)["name"]
+        self.h.set_agent(leader, self.ws, state="idle")
+        source = self.summary_file()
+        with mock.patch.object(T.subprocess, "Popen", return_value=object()):
+            code, _, err = self.call(["done", rec["name"], "--summary", str(source)], env={})
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue((T.ticket_dir(self.ws, rec["name"]) / "summary.md").exists())
+
+        question = self.make_ticket("ABC-18 Answered question")
+        self.make_run(question, status="BLOCKED", decisions={
+            "D3": {"status": "ANSWERED", "kind": "question", "consumed_by": None}})
+        self.assertIsNone(T._blocking(self.ws, question["name"]))
+
+    def test_done_can_replace_the_summary_file_it_reads(self):
+        rec = self.make_ticket()
+        self.make_run(rec, finish="merged")
+        self.h.set_agent(rec["name"], self.ws)
+        folder = T.ticket_dir(self.ws, rec["name"])
+        summary = folder / "summary.md"
+        summary.write_text("new summary\n", encoding="utf-8")
+        with mock.patch.object(T, "_tell", return_value=0), \
+                mock.patch.object(T.subprocess, "Popen", return_value=object()):
+            code, _, err = self.call(["done", rec["name"], "--summary", str(summary)], env={})
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(summary.read_text(encoding="utf-8"), "new summary\n")
+
+    def test_done_requires_ref_or_ticket_environment_and_summary(self):
+        rec = self.make_ticket()
+        self.make_run(rec, finish="merged into work")
+        code, _, err = self.call(["done", "--summary", str(self.summary_file())], env={})
+        self.assertEqual(code, 1)
+        self.assertIn("AGENT_KIT_TICKET", err)
+        with self.assertRaises(SystemExit):
+            self.call(["done", rec["name"]], env={})
+
+    def test_done_saves_summary_atomically_tells_leader_and_starts_helper(self):
+        rec = self.make_ticket("ABC-12 Sample feature")
+        self.make_run(rec, run_id="run-12", finish="merged into main")
+        self.h.set_agent(rec["name"], self.ws, state="done")
+        leader = KS.plan(self.ws, self.cfg)["name"]
+        self.h.set_agent(leader, self.ws, state="idle")
+        source = self.summary_file("# Summary\nline two\n")
+        popen_calls = []
+
+        def popen(argv, **kwargs):
+            popen_calls.append((argv, kwargs))
+            return object()
+
+        with mock.patch.object(T.subprocess, "Popen", side_effect=popen):
+            code, out, err = self.call(["done", "--summary", str(source), "--report", "Two lines."],
+                                       env={"AGENT_KIT_TICKET": rec["name"]})
+        folder = T.ticket_dir(self.ws, rec["name"])
+        saved = json.loads((folder / "done.json").read_text(encoding="utf-8"))
+        notice = next(call[2] for call in self.h.calls if call[0] == "agent_prompt" and call[1] == leader)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((folder / "summary.md").read_text(encoding="utf-8"), "# Summary\nline two\n")
+        self.assertEqual(saved["run"], "run-12")
+        self.assertIsNone(saved["compact"])
+        self.assertEqual(notice, "[ticket ABC-12] Run run-12 is finished: merged into main. Two lines. "
+                         f"Summary: .orchestrator/tickets/{rec['name']}/summary.md")
+        self.assertIn("end your turn now", out)
+        self.assertEqual(len(popen_calls), 1)
+        argv, kwargs = popen_calls[0]
+        self.assertIn("compact", argv)
+        self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+        self.assertTrue(kwargs["start_new_session"])
+        self.assertEqual(kwargs["stdout"], kwargs["stderr"])
+        self.assertTrue((folder / "compact.log").exists())
+
+    def test_done_warns_after_saving_more_than_sixty_summary_lines(self):
+        rec = self.make_ticket()
+        self.make_run(rec, finish="merged")
+        self.h.set_agent(rec["name"], self.ws)
+        source = self.summary_file("\n".join(f"line {i}" for i in range(61)))
+        with mock.patch.object(T, "_tell", return_value=0), \
+                mock.patch.object(T.subprocess, "Popen", return_value=object()):
+            code, out, err = self.call(["done", rec["name"], "--summary", str(source)], env={})
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("60 lines", out)
+        self.assertEqual(len((T.ticket_dir(self.ws, rec["name"]) / "summary.md").read_text().splitlines()), 61)
+
+    def test_done_refuses_unreadable_or_empty_summary_without_changes(self):
+        rec = self.make_ticket()
+        self.make_run(rec, finish="merged")
+        folder = T.ticket_dir(self.ws, rec["name"])
+        before = (folder / "ticket.json").read_bytes()
+        invalid = Path(self.tmp.name) / "invalid.md"
+        invalid.write_bytes(b"\xff\xfe")
+        for source in (invalid, self.summary_file("  \n\t"), Path(self.tmp.name) / "missing.md"):
+            with self.subTest(source=source.name):
+                code, _, err = self.call(["done", rec["name"], "--summary", str(source)], env={})
+                self.assertEqual(code, 1)
+                self.assertIn("summary", err.lower())
+                self.assertEqual((folder / "ticket.json").read_bytes(), before)
+                self.assertFalse((folder / "summary.md").exists())
+                self.assertFalse((folder / "done.json").exists())
+
+    def test_done_continues_when_leader_is_unreachable_and_skips_closed_chat(self):
+        rec = self.make_ticket("ABC-12 No leader")
+        self.make_run(rec, finish="merged")
+        self.h.set_agent(rec["name"], self.ws)
+        source = self.summary_file()
+        with mock.patch.object(T.subprocess, "Popen", return_value=object()):
+            code, out, err = self.call(["done", rec["name"], "--summary", str(source)], env={})
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("leader", out.lower())
+        self.assertTrue((T.ticket_dir(self.ws, rec["name"]) / "compact.log").exists())
+
+        closed = self.make_ticket("ABC-13 Closed chat")
+        self.make_run(closed, run_id="run-13", finish="merged")
+        with mock.patch.object(T.subprocess, "Popen") as popen:
+            code, out, err = self.call(["done", closed["name"], "--summary", str(source)], env={})
+        done = json.loads((T.ticket_dir(self.ws, closed["name"]) / "done.json").read_text())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("chat is closed", out)
+        self.assertEqual(done["compact"]["result"], "skipped")
+        popen.assert_not_called()
+
+    def test_list_reports_missing_summary_and_compaction_counts(self):
+        rec = self.make_ticket()
+        self.make_run(rec, run_id="run-1", finish="merged")
+        code, out, err = self.call(["list", "--json"])
+        self.assertEqual((code, err), (0, ""))
+        item = json.loads(out)[0]
+        self.assertEqual(item["summary"], "missing")
+        text_code, text, _ = self.call(["list"])
+        self.assertEqual(text_code, 0)
+        self.assertIn("summary missing", text)
+
+        folder = T.ticket_dir(self.ws, rec["name"])
+        (folder / "summary.md").write_text("summary\n", encoding="utf-8")
+        (folder / "done.json").write_text(json.dumps({
+            "run": "run-1", "compact": {"result": "ok", "before": 84765, "after": 24226}}),
+            encoding="utf-8")
+        code, out, err = self.call(["list", "--json"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)[0]["summary"], "ok")
+        _, text, _ = self.call(["list"])
+        self.assertIn("compacted 85k -> 24k", text)
+
+        pending = self.make_ticket("ABC-13 Pending run")
+        self.make_run(pending, run_id="run-2", status="RUNNING")
+        _, text, _ = self.call(["list"])
+        line = next(line for line in text.splitlines() if line.startswith(pending["name"]))
+        self.assertTrue(line.endswith("1 runs; last run run-2 (RUNNING)"), line)
+
+    def helper_fixture(self, states=None, reads=None, log_text="", with_log=True):
+        transcript = Path(self.tmp.name) / "chat.jsonl" if with_log else None
+        if transcript:
+            transcript.write_text(log_text, encoding="utf-8")
+        rec = self.make_ticket(transcript=transcript)
+        self.make_run(rec, run_id="run-1", finish="merged")
+        (T.ticket_dir(self.ws, rec["name"]) / "done.json").write_text(json.dumps({
+            "run": "run-1", "at": "now", "compact": None}), encoding="utf-8")
+        runner = CompactRunner(self.ws, rec["name"], transcript)
+        runner.states = states or ["idle"]
+        runner.reads = reads or ["❯"]
+        return rec, runner, S.Hc(binary="hc-test", runner=runner), transcript
+
+    def test_compact_waits_for_idle_empty_input_then_sends_once_without_terminal_id(self):
+        rec, runner, herdr, _ = self.helper_fixture(states=["working", "idle", "idle"],
+                                                    reads=["❯", "❯", "❯"])
+        clock = FakeClock()
+        env_before = dict(os.environ)
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "terminal-test"}):
+            T._compact(self.ws, rec["name"], "run-1", self.cfg, herdr, env={},
+                       clock=clock, sleep=clock.sleep)
+            self.assertEqual(os.environ.get("HC_TERMINAL_ID"), "terminal-test")
+        self.assertGreaterEqual(len(clock.slept), 2)
+        self.assertEqual(len(runner.sent), 1)
+        self.assertEqual(runner.sent[0], ["hc-test", "send", rec["name"],
+                         "/compact Keep the ticket's goal, the user's decisions in their own words, "
+                         "limits and open points. Before the next run, read "
+                         f".orchestrator/tickets/{rec['name']}/brief.md and summary.md again."])
+        send_kwargs = next(kwargs for argv, kwargs in runner.calls if argv[:2] == ["hc-test", "send"])
+        self.assertNotIn("HC_TERMINAL_ID", send_kwargs["env"])
+        self.assertGreater(send_kwargs["timeout"], 60)
+        self.assertEqual(dict(os.environ), env_before)
+        done = json.loads((T.ticket_dir(self.ws, rec["name"]) / "done.json").read_text())
+        self.assertEqual((done["compact"]["result"], done["compact"]["before"], done["compact"]["after"]),
+                         ("ok", 85000, 24000))
+
+    def test_compact_waits_for_draft_to_clear(self):
+        rec, runner, herdr, _ = self.helper_fixture(reads=["❯ half-written", "❯", "❯"])
+        clock = FakeClock()
+        T._compact(self.ws, rec["name"], "run-1", self.cfg, herdr, env={},
+                   clock=clock, sleep=clock.sleep)
+        self.assertEqual(len(runner.sent), 1)
+        self.assertEqual(len(clock.slept), 2)
+
+    def test_compact_deadline_and_blocked_dialog_fail_and_tell_leader(self):
+        for states, reads in ((["idle"], ["❯ draft"]), (["idle"], ["status line"]),
+                              (["blocked"], ["❯"])):
+            with self.subTest(states=states):
+                rec, runner, herdr, _ = self.helper_fixture(states=states, reads=reads)
+                clock = FakeClock()
+                notes = []
+                with mock.patch.object(T, "_tell", side_effect=lambda *args: notes.append(args)):
+                    T._compact(self.ws, rec["name"], "run-1", self.cfg, herdr, env={},
+                               clock=clock, sleep=clock.sleep)
+                done = json.loads((T.ticket_dir(self.ws, rec["name"]) / "done.json").read_text())
+                self.assertEqual(done["compact"]["result"], "failed")
+                self.assertEqual(len(notes), 1)
+                self.assertFalse(runner.sent)
+
+    def test_new_run_or_decision_while_waiting_skips_send_without_note(self):
+        for add_decision in (False, True):
+            with self.subTest(add_decision=add_decision):
+                rec, runner, herdr, _ = self.helper_fixture(states=["idle"], reads=["❯"])
+                clock = FakeClock()
+                notes = []
+
+                def update_run():
+                    if not clock.slept:
+                        return
+                    if add_decision:
+                        self.make_run(rec, run_id="run-question", status="BLOCKED",
+                                      decisions={"D9": {"kind": "question", "status": "PENDING"}},
+                                      created="2027-01-01")
+                    else:
+                        self.make_run(rec, run_id="run-new", status="RUNNING", created="2027-01-01")
+
+                clock.on_sleep = update_run
+                with mock.patch.object(T, "_tell", side_effect=lambda *args: notes.append(args)):
+                    T._compact(self.ws, rec["name"], "run-1", self.cfg, herdr, env={},
+                               clock=clock, sleep=clock.sleep)
+                done = json.loads((T.ticket_dir(self.ws, rec["name"]) / "done.json").read_text())
+                self.assertEqual(done["compact"]["result"], "skipped")
+                self.assertIn("pending decision D9" if add_decision else "run-new is RUNNING",
+                              done["compact"]["reason"])
+                self.assertFalse(runner.sent)
+                self.assertEqual(notes, [])
+                for run_id in ("run-new", "run-question"):  # the next case starts without it
+                    shutil.rmtree(self.ws / ".orchestrator" / "runs" / run_id, ignore_errors=True)
+
+    def test_compact_no_log_send_failure_and_old_boundary_fail_with_one_note(self):
+        cases = ((False, "", 0), (True, "", 1),
+                 (True, json.dumps({"type": "system", "subtype": "compact_boundary",
+                                    "compactMetadata": {"preTokens": 90000, "postTokens": 30000}}) + "\n", 0))
+        for with_log, log_text, send_status in cases:
+            with self.subTest(with_log=with_log, log_text=bool(log_text), send_status=send_status):
+                rec, runner, herdr, _ = self.helper_fixture(log_text=log_text, with_log=with_log)
+                runner.send_status = send_status
+                runner.write_boundary = False
+                clock = FakeClock()
+                notes = []
+                with mock.patch.object(T, "_tell", side_effect=lambda *args: notes.append(args)):
+                    T._compact(self.ws, rec["name"], "run-1", self.cfg, herdr, env={},
+                               clock=clock, sleep=clock.sleep)
+                done = json.loads((T.ticket_dir(self.ws, rec["name"]) / "done.json").read_text())
+                self.assertEqual(done["compact"]["result"], "failed")
+                self.assertEqual(len(notes), 1)
+                self.assertFalse(done["compact"]["before"] is not None)
+
+    def test_second_compact_helper_exits_when_lock_is_taken(self):
+        rec, runner, herdr, _ = self.helper_fixture()
+        import fcntl
+
+        lock = open(T.ticket_dir(self.ws, rec["name"]) / "compact.lock", "a+")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        T._compact(self.ws, rec["name"], "run-1", self.cfg, herdr, env={},
+                   clock=FakeClock(), sleep=FakeClock().sleep)
+        self.assertFalse(runner.sent)
+
+    def test_tickets_off_refuses_done(self):
+        rec = self.make_ticket()
+        self.make_run(rec, finish="merged")
+        self.cfg["tickets"]["enabled"] = False
+        self.config_path.write_text(json.dumps(self.cfg), encoding="utf-8")
+        code, _, err = self.call(["done", rec["name"], "--summary", str(self.summary_file())], env={})
+        self.assertEqual(code, 1)
+        self.assertIn("disabled", err)
+        self.assertFalse((T.ticket_dir(self.ws, rec["name"]) / "summary.md").exists())
 
 
 if __name__ == "__main__":

@@ -161,9 +161,11 @@ otherwise, you are the workspace leader.
   --tasks <file>`; the run id may be omitted.
 - Ask the leader for missing context with `agent-kit ticket tell leader "..."`. Send merge, blocked-task
   and scope decisions to the user as usual.
-- After a run finishes and its merge decision is carried out, rewrite `summary.md` (at most 60 lines:
-  state, changes per run, the user's decisions and open points), then send the leader a report of a few
-  lines. Do the same when stuck.
+- After a run finishes and its merge decision is carried out, write a summary (at most 60 lines: state,
+  changes per run, the user's decisions and open points) to a file, then run
+  `agent-kit ticket done --summary <file> --report "<one or two lines>"` and end your turn. The kit
+  compacts the chat; read the brief and summary again before the next run. When stuck, use
+  `agent-kit ticket tell leader "..."`.
 
 **Shared limit:** Only one run can be RUNNING in a workspace. If another ticket's run is active, wait and
 say so.

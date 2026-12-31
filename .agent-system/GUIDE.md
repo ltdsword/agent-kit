@@ -147,9 +147,13 @@ Ticket chats are off by default. Enable them with `agent-kit config --tickets=on
 3. Add later requests with `agent-kit ticket note <KEY> "..."`. Use `agent-kit ticket list` and the
    ticket's `summary.md` to answer status questions without waking its chat; use
    `agent-kit ticket open <KEY>` to focus or reopen an existing ticket.
-4. Hub decision answers for the run go to its ticket chat. Separate free-text prompts go to the leader. After a run's
-   merge decision is carried out, or when stuck, the ticket orchestrator updates `summary.md` and sends
-   the leader a short report.
+4. Hub decision answers for the run go to its ticket chat. Separate free-text prompts go to the leader. After the
+   run's merge decision is carried out, write a summary (at most 60 lines: state, changes per run, the user's
+   decisions and open points) to a file, then run `agent-kit ticket done --summary <file> --report "<one or two lines>"`.
+   It refuses without a run, while one is running, before its finish is carried out, with pending or unconsumed
+   decisions, or when the summary is unreadable or empty. It tells
+   the leader at once. Then end your turn: the kit waits for an idle chat with an empty input line and compacts it.
+   Read the brief and summary again before the next run. When stuck, use `agent-kit ticket tell leader "..."`.
 
 ## Part 4 - Submitting a coding task
 
@@ -352,6 +356,7 @@ mode, commit the kit before the first run, since worktrees are created from a co
 | Slot shows `BLOCKED` (dirty worktree) | Look in `worktrees/worker-N` in the workspace; keep/commit what matters; `worker-release` |
 | A run got stuck | `run status` / `resume`; close it with `run close --status BLOCKED --reason ...` |
 | Ticket chat is closed | A Hub answer is saved and the leader receives a reopen hint; run `agent-kit ticket open <KEY>` to resume it. |
+| Ticket chat wasn't compacted | Read `.orchestrator/tickets/<name>/compact.log` for the reason. The run and summary are still complete; reopen the ticket if you need to continue. |
 | Claude Code asks "Trust this folder?" | The first chat in a new workspace may stop at this prompt. Answer it in the chat, then type the line that `agent-kit` printed. |
 | Ticket name clash | Check `agent-kit ticket list`; reopen an existing ticket, or choose a distinct ticket key and name if Herdr uses that chat name in another workspace. |
 | Reopened ticket has no earlier chat history | Claude Code cleanup may have removed its transcript according to `cleanupPeriodDays` in the settings used by that session. Set it in your own Claude Code settings; if the transcript is gone, the chat starts from the ticket brief and summary. |

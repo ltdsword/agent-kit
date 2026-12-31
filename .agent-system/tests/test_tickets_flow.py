@@ -254,3 +254,26 @@ class TicketFlowTests(Base):
         self.assertIn("abc-16-1 D1 was answered", T._answered_prompt(self.repo, record))
         (run / "state.json").write_text(json.dumps({**state, "finish": {"choice": "A"}}))
         self.assertIsNone(T._answered_prompt(self.repo, record))
+
+    def test_done_records_two_finished_runs_for_one_ticket(self):
+        record = self.ticket("ABC-17 Repeated completion")
+        summary = Path(self.tmp.name) / "ticket-summary.md"
+        for index in (1, 2):
+            run_id = f"abc-17-{index}"
+            run = self.repo / ".orchestrator" / "runs" / run_id
+            run.mkdir(parents=True)
+            (run / "state.json").write_text(json.dumps({
+                "run_id": run_id, "ticket": record["name"], "status": "DONE",
+                "created_at": f"2026-12-31T00:0{index}:00", "finish": {"result": f"merged run {index}"},
+            }), encoding="utf-8")
+            summary.write_text(f"Summary for run {index}\n", encoding="utf-8")
+            with mock.patch.object(T, "_tell", return_value=0), \
+                    mock.patch.object(T.subprocess, "Popen", return_value=object()):
+                code = T.main(["--workspace", str(self.repo), "done", record["name"],
+                               "--summary", str(summary)], herdr=self.ticket_hc, env={})
+            self.assertEqual(code, 0)
+            done = json.loads((T.ticket_dir(self.repo, record["name"]) / "done.json").read_text())
+            self.assertEqual(done["run"], run_id)
+            self.assertIsNone(done["compact"])
+            self.assertEqual((T.ticket_dir(self.repo, record["name"]) / "summary.md").read_text(),
+                             f"Summary for run {index}\n")

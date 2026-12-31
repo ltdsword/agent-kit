@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -221,6 +223,323 @@ def _runs(ws: Path, name: str) -> list[dict]:
     return sorted(found, key=lambda run: (run["created_at"], run["run"]))
 
 
+def _ticket_states(ws: Path, name: str) -> list[dict]:
+    found = []
+    for path in (ws / ".orchestrator" / "runs").glob("*/state.json"):
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(state, dict) and state.get("ticket") == name:
+            state["_run_dir_id"] = path.parent.name
+            found.append(state)
+    return found
+
+
+def _blocking(ws: Path, name: str) -> str | None:
+    states = _ticket_states(ws, name)
+    if not states:
+        return "ticket has no run"
+    for state in states:
+        run_id = state.get("run_id") or state.get("_run_dir_id") or "unknown"
+        status = state.get("status")
+        finish = state.get("finish")
+        if status == "RUNNING":
+            return f"run {run_id} is RUNNING"
+        if status == "DONE" and not finish:
+            return f"run {run_id} is DONE but its merge decision isn't carried out"
+        if finish:
+            continue
+        decisions = state.get("decisions")
+        if not isinstance(decisions, dict):
+            continue
+        for decision_id, decision in decisions.items():
+            if not isinstance(decision, dict):
+                continue
+            decision_status = decision.get("status")
+            if decision_status == "PENDING":
+                return f"run {run_id} has pending decision {decision_id}"
+            if (decision_status == "ANSWERED" and not decision.get("consumed_by")
+                    and decision.get("kind") != "question"):
+                return f"run {run_id} has answered decision {decision_id} that wasn't carried out"
+    return None
+
+
+def _latest_state(ws: Path, name: str) -> dict | None:
+    states = _ticket_states(ws, name)
+    if not states:
+        return None
+    return sorted(states, key=lambda state: (state.get("created_at", ""),
+                                             state.get("run_id") or state.get("_run_dir_id", "")))[-1]
+
+
+def _read_done(ws: Path, name: str) -> dict | None:
+    try:
+        value = json.loads((ticket_dir(ws, name) / "done.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _atomic_write(path: Path, text: str, prefix: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
+                                         prefix=prefix, delete=False) as stream:
+            temp_path = Path(stream.name)
+            stream.write(text)
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def _compact_entry(result: str, reason: str | None = None,
+                   before: int | None = None, after: int | None = None) -> dict:
+    return {"result": result, "reason": reason, "before": before, "after": after, "at": _now()}
+
+
+def _store_compact(ws: Path, name: str, run_id: str, compact: dict) -> bool:
+    done = _read_done(ws, name)
+    if not done or done.get("run") != run_id:
+        return False
+    done["compact"] = compact
+    _atomic_write(ticket_dir(ws, name) / "done.json",
+                  json.dumps(done, ensure_ascii=False, indent=2) + "\n", ".done-")
+    return True
+
+
+def _compact_notice(ws: Path, name: str, run_id: str, reason: str,
+                    cfg: dict, herdr, env: dict) -> None:
+    rec = next((record for record in records(ws) if record.get("name") == name), {"name": name})
+    reference = rec.get("key") or name
+    text = (f"[agent-kit] The chat of ticket {reference} was not compacted ({reason}). "
+            f"Run {run_id} is complete; nothing else is affected.")
+    clean_env = {key: value for key, value in env.items() if key != "AGENT_KIT_TICKET"}
+    try:
+        _tell(ws, cfg, herdr, clean_env, "leader", text)
+    except Exception as error:
+        print(f"leader note failed: {error}", file=sys.stderr)
+
+
+def _compact_failed(ws: Path, name: str, run_id: str, reason: str,
+                    cfg: dict, herdr, env: dict) -> None:
+    try:
+        _store_compact(ws, name, run_id, _compact_entry("failed", reason))
+    except Exception as error:
+        print(f"could not save compact result: {error}", file=sys.stderr)
+    _compact_notice(ws, name, run_id, reason, cfg, herdr, env)
+
+
+def _compact_skipped(ws: Path, name: str, run_id: str, reason: str) -> None:
+    try:
+        _store_compact(ws, name, run_id, _compact_entry("skipped", reason))
+    except Exception as error:
+        print(f"could not save compact result: {error}", file=sys.stderr)
+
+
+def _input_empty(lines: list[str] | None) -> bool:
+    prompts = [line[1:] for line in (lines or []) if line.startswith("❯")]
+    return bool(prompts) and not prompts[-1].strip()
+
+
+def _compact_boundaries(path: Path) -> list[dict]:
+    try:
+        # A character that is only half written must not hide the older boundaries.
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    found = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("type") == "system" \
+                and entry.get("subtype") == "compact_boundary":
+            found.append(entry)
+    return found
+
+
+def _token_count(entry: dict, key: str) -> int | None:
+    metadata = entry.get("compactMetadata")
+    value = metadata.get(key) if isinstance(metadata, dict) else None
+    return value if type(value) is int and value >= 0 else None
+
+
+def _compact(ws: Path, name: str, run_id: str, cfg: dict, herdr, env=None,
+             clock=time.monotonic, sleep=time.sleep) -> int:
+    env = os.environ if env is None else env
+    folder = ticket_dir(ws, name)
+    lock = None
+    try:
+        lock = (folder / "compact.lock").open("a+")
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        if lock:
+            lock.close()
+        return 0
+    except Exception as error:
+        if lock:
+            lock.close()
+        _compact_failed(ws, name, run_id, "could not start compaction helper", cfg, herdr, dict(env))
+        print(f"compaction helper failed: {error}", file=sys.stderr)
+        return 0
+
+    try:
+        rec = find(ws, name)
+        deadline = clock() + 15 * 60
+        ready = 0
+        while clock() < deadline:
+            try:
+                agent, state = live(ws, rec, herdr)
+            except Exception:
+                agent, state = None, "unknown"
+            if agent is None and state == "absent":
+                _compact_skipped(ws, name, run_id, "the chat is closed")
+                return 0
+            if agent is not None and state in ("idle", "done"):
+                try:
+                    lines = herdr.agent_read(name, 40)
+                except Exception:
+                    lines = None
+                ready = ready + 1 if _input_empty(lines) else 0
+                if ready >= 2:
+                    break
+            else:
+                ready = 0
+            sleep(2)
+        if ready < 2:
+            _compact_failed(ws, name, run_id, "chat did not become idle with an empty input line",
+                            cfg, herdr, dict(env))
+            return 0
+
+        blocking = _blocking(ws, name)
+        newest = _latest_state(ws, name)
+        done = _read_done(ws, name)
+        newest_id = (newest.get("run_id") or newest.get("_run_dir_id")) if newest else None
+        if blocking:
+            _compact_skipped(ws, name, run_id, blocking)
+            return 0
+        if newest_id != run_id or not done or done.get("run") != run_id:
+            _compact_skipped(ws, name, run_id, "a new run started")
+            return 0
+
+        latest_rec = find(ws, name)
+        transcript = latest_rec.get("transcript")
+        if not isinstance(transcript, str) or not transcript:
+            _compact_failed(ws, name, run_id, "chat log is unavailable", cfg, herdr, dict(env))
+            return 0
+        log_path = Path(transcript)
+        if not log_path.is_absolute():
+            log_path = ws / log_path
+        if not log_path.is_file():
+            _compact_failed(ws, name, run_id, "chat log is unavailable", cfg, herdr, dict(env))
+            return 0
+        before_count = len(_compact_boundaries(log_path))
+        message = ("/compact Keep the ticket's goal, the user's decisions in their own words, limits and open points. "
+                   f"Before the next run, read .orchestrator/tickets/{name}/brief.md and summary.md again.")
+        send_env = dict(os.environ)
+        send_env.pop("HC_TERMINAL_ID", None)
+        try:
+            sent = herdr.runner([herdr.binary, "send", name, message], capture_output=True, text=True,
+                                shell=False, timeout=75, env=send_env)
+        except Exception:
+            sent = None
+        if not sent or sent.returncode != 0:
+            _compact_failed(ws, name, run_id, "hc send failed", cfg, herdr, dict(env))
+            return 0
+
+        deadline = clock() + 5 * 60
+        while clock() < deadline:
+            boundaries = _compact_boundaries(log_path)
+            if len(boundaries) > before_count:
+                boundary = boundaries[before_count]
+                _store_compact(ws, name, run_id, _compact_entry(
+                    "ok", before=_token_count(boundary, "preTokens"),
+                    after=_token_count(boundary, "postTokens")))
+                return 0
+            sleep(2)
+        _compact_failed(ws, name, run_id, "no new compact boundary appeared", cfg, herdr, dict(env))
+    except Exception as error:
+        _compact_failed(ws, name, run_id, "compaction helper failed", cfg, herdr, dict(env))
+        print(f"compaction helper failed: {error}", file=sys.stderr)
+    finally:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        lock.close()
+    return 0
+
+
+def _start_compact(ws: Path, name: str, run_id: str) -> None:
+    folder = ticket_dir(ws, name)
+    log_path = folder / "compact.log"
+    command = [sys.executable, str(Path(__file__).resolve()), "--workspace", str(ws),
+               "compact", name, "--run", run_id]
+    with log_path.open("a", encoding="utf-8") as log:
+        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         cwd=str(ws), start_new_session=True)
+
+
+def _done(ws: Path, cfg: dict, herdr, env: dict, ref: str | None,
+          summary_file: str, report: str | None) -> int:
+    ref = ref or env.get("AGENT_KIT_TICKET")
+    if not ref:
+        raise S.SchedulerError("ticket done needs a ref or AGENT_KIT_TICKET")
+    rec = find(ws, ref)
+    reason = _blocking(ws, rec["name"])
+    if reason:
+        raise S.SchedulerError(reason)
+    try:
+        summary = Path(summary_file).read_text(encoding="utf-8")
+    except (OSError, ValueError) as error:
+        raise S.SchedulerError(f"cannot read summary: {error}") from error
+    if not summary.strip():
+        raise S.SchedulerError("summary is empty")
+    latest = _latest_state(ws, rec["name"])
+    run_id = (latest or {}).get("run_id") or (latest or {}).get("_run_dir_id") or ""
+    finish = (latest or {}).get("finish")
+    finish_result = finish.get("result") if isinstance(finish, dict) else None
+    ended = f"is finished: {finish_result}" if finish_result else f"ended as {(latest or {}).get('status')}"
+    folder = ticket_dir(ws, rec["name"])
+    _atomic_write(folder / "summary.md", summary, ".summary-")
+    _atomic_write(folder / "done.json", json.dumps({"run": run_id, "at": _now(), "compact": None},
+                                                    ensure_ascii=False, indent=2) + "\n", ".done-")
+    if len(summary.splitlines()) > 60:
+        print("warning: summary is over 60 lines")
+    report_text = f"{report.strip()} " if report and report.strip() else ""
+    notice = (f"Run {run_id} {ended}. {report_text}"
+              f"Summary: .orchestrator/tickets/{rec['name']}/summary.md")
+    notice_env = {**dict(env), "AGENT_KIT_TICKET": rec["name"]}
+    try:
+        _tell(ws, cfg, herdr, notice_env, "leader", notice)
+    except Exception as error:
+        print(f"summary saved, but leader was not told: {error}")
+    try:
+        agent, state = live(ws, rec, herdr)
+    except S.SchedulerError:
+        agent, state = None, "unknown"
+    if agent is None and state == "absent":
+        _compact_skipped(ws, rec["name"], run_id, "the chat is closed")
+        print("ticket chat is closed; compaction skipped")
+        return 0
+    try:
+        _start_compact(ws, rec["name"], run_id)
+    except Exception:
+        _compact_failed(ws, rec["name"], run_id, "could not start compaction helper",
+                        cfg, herdr, dict(env))
+        print("could not start the compaction helper; the leader was notified")
+        return 0
+    print("the ticket chat will be compacted when this reply ends; end your turn now")
+    return 0
+
+
 def _ticket_state(ws: Path, rec: dict, herdr) -> str:
     try:
         _, state = live(ws, rec, herdr)
@@ -239,10 +558,18 @@ def _list(ws: Path, herdr, as_json: bool) -> int:
     output = []
     for rec in records(ws):
         runs = _runs(ws, rec["name"])
+        latest = _latest_state(ws, rec["name"])
+        finished = bool(latest and latest.get("finish"))
+        summary = None
+        if finished:
+            run_id = latest.get("run_id") or latest.get("_run_dir_id")
+            done = _read_done(ws, rec["name"])
+            summary_path = ticket_dir(ws, rec["name"]) / "summary.md"
+            summary = "ok" if done and done.get("run") == run_id and summary_path.is_file() else "missing"
         output.append({"name": rec["name"], "key": rec.get("key"), "title": rec.get("title", ""),
                        "state": _ticket_state(ws, rec, herdr), "runs": len(runs),
                        "last_run": runs[-1]["run"] if runs else None,
-                       "last_status": runs[-1]["status"] if runs else None})
+                       "last_status": runs[-1]["status"] if runs else None, "summary": summary})
     if as_json:
         print(json.dumps(output, ensure_ascii=False, indent=2))
     elif not output:
@@ -251,7 +578,17 @@ def _list(ws: Path, herdr, as_json: bool) -> int:
         for item in output:
             key = f" [{item['key']}]" if item["key"] else ""
             last = (f"; last run {item['last_run']} ({item['last_status']})" if item["last_run"] else "")
-            print(f"{item['name']}{key}: {item['title']} — {item['state']}; {item['runs']} runs{last}")
+            extra = ""
+            if item["summary"] == "missing":
+                extra = "; summary missing"
+            elif item["summary"] == "ok":
+                done = _read_done(ws, item["name"])
+                compact = done.get("compact") if done else None
+                if isinstance(compact, dict) and compact.get("result") == "ok":
+                    before, after = compact.get("before"), compact.get("after")
+                    if type(before) is int and type(after) is int and before >= 0 and after >= 0:
+                        extra = f"; compacted {round(before / 1000)}k -> {round(after / 1000)}k"
+            print(f"{item['name']}{key}: {item['title']} — {item['state']}; {item['runs']} runs{last}{extra}")
     return 0
 
 
@@ -392,6 +729,13 @@ def main(argv=None, herdr=None, env=None) -> int:
     tell = sub.add_parser("tell")
     tell.add_argument("target")
     tell.add_argument("text", nargs=argparse.REMAINDER)
+    done = sub.add_parser("done")
+    done.add_argument("ref", nargs="?")
+    done.add_argument("--summary", required=True)
+    done.add_argument("--report")
+    compact = sub.add_parser("compact", help=argparse.SUPPRESS)
+    compact.add_argument("name")
+    compact.add_argument("--run", required=True)
     args = ap.parse_args(argv)
     if args.command in ("note", "tell") and not " ".join(args.text).strip():
         ap.error(f"{args.command} needs a text")
@@ -419,9 +763,18 @@ def main(argv=None, herdr=None, env=None) -> int:
             return _note(ws, rec, " ".join(args.text), herdr, cfg)
         if args.command == "tell":
             return _tell(ws, cfg, herdr, env, args.target, " ".join(args.text))
+        if args.command == "done":
+            return _done(ws, cfg, herdr, env, args.ref, args.summary, args.report)
+        if args.command == "compact":
+            return _compact(ws, args.name, args.run, cfg, herdr, env)
     except (S.SchedulerError, M.ModelError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    except Exception as error:
+        if args.command == "compact":
+            print(f"compaction helper failed: {error}", file=sys.stderr)
+            return 0
+        raise
     return 0
 
 
